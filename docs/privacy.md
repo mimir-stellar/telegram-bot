@@ -105,6 +105,8 @@ Before sharing an event archive (JSONL capture) outside the operator's environme
 
 The review is deterministic and offline. It does not contact Telegram, Soroban RPC, or any other service. It produces a findings report listing each finding's line number, category, and a redacted preview; the raw matched value is never echoed in the report. Findings are sorted by line and category so repeated runs over the same input produce identical output.
 
+The Markdown report escapes pipe characters and collapses line breaks in table cells. This keeps file names containing those characters from adding columns or rows to the shared report.
+
 The review only reports; it does not modify the archive. Operators should review the findings and remove or redact the flagged lines before sharing the file.
 
 ## How to delete all stored data

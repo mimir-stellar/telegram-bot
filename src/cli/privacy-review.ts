@@ -82,6 +82,10 @@ export function buildPrivacyReport(sources: readonly { file: string; text: strin
   return { filesScanned: sources.length, findingCount: findings.length, findings };
 }
 
+function escapeMarkdownTableCell(value: string): string {
+  return value.replace(/[\r\n]+/g, " ").replace(/\|/g, "\\|");
+}
+
 /** Deterministic Markdown rendering of a report. */
 export function formatPrivacyReportMarkdown(report: PrivacyReviewReport): string {
   const lines: string[] = ["# Privacy review", "", `Files scanned: ${report.filesScanned}`, `Findings: ${report.findingCount}`, ""];
@@ -90,7 +94,9 @@ export function formatPrivacyReportMarkdown(report: PrivacyReviewReport): string
   } else {
     lines.push("| File | Line | Column | Kind | Excerpt |", "| --- | --- | --- | --- | --- |");
     for (const f of report.findings) {
-      lines.push(`| ${f.file} | ${f.line} | ${f.column} | ${f.kind} | ${f.excerpt} |`);
+      lines.push(
+        `| ${escapeMarkdownTableCell(f.file)} | ${f.line} | ${f.column} | ${escapeMarkdownTableCell(f.kind)} | ${escapeMarkdownTableCell(f.excerpt)} |`,
+      );
     }
   }
   return lines.join("\n") + "\n";
