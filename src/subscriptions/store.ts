@@ -274,6 +274,7 @@ export class FollowStore {
   private readonly inactivityTtlMs: number | undefined;
   private readonly readFileSync: FollowStoreFs["readFileSync"];
   private readonly renameSync: FollowStoreFs["renameSync"];
+  private readonly unlinkSync: (filePath: fs.PathLike) => void;
   private readonly now: () => number;
 
   constructor(options: FollowStoreOptions) {
@@ -292,6 +293,7 @@ export class FollowStore {
     this.readFileSync =
       options.fs?.readFileSync ?? ((p, enc) => fs.readFileSync(p, enc));
     this.renameSync = options.fs?.renameSync ?? fs.renameSync;
+    this.unlinkSync = options.fs?.unlinkSync ?? fs.unlinkSync;
     this.now = options.now ?? Date.now;
   }
 
@@ -353,8 +355,17 @@ export class FollowStore {
     fs.mkdirSync(dir, { recursive: true });
     const tmp = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
     const payload = JSON.stringify(data, null, 2) + "\n";
-    fs.writeFileSync(tmp, payload, "utf8");
-    this.renameSync(tmp, this.filePath);
+    try {
+      fs.writeFileSync(tmp, payload, "utf8");
+      this.renameSync(tmp, this.filePath);
+    } catch (err) {
+      try {
+        this.unlinkSync(tmp);
+      } catch {
+        // Best-effort cleanup; preserve the original write/rename error.
+      }
+      throw err;
+    }
   }
 
   /**
