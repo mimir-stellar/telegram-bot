@@ -17,6 +17,7 @@ import { rpc } from "@stellar/stellar-sdk";
 import type { StellarConfig } from "../config.js";
 import {
   assertNetworkIdentity,
+  assertRpcEndpointUrl,
   DEFAULT_MAX_RESPONSE_BYTES,
   RpcNetworkIdentityError,
   wrapOversizedResponseError,
@@ -56,7 +57,9 @@ export function normalizeRpcEndpoint(rpcUrl: string): string {
  * (retaining a credential-free loopback exception for mock mode).
  */
 export function createRpcServer(config: StellarConfig): rpc.Server {
-  assertRpcEndpointUrl(config.rpcUrl, "STELLAR_RPC_URL");
+  assertRpcEndpointUrl(config.rpcUrl, "STELLAR_RPC_URL", {
+    allowInsecureHttp: config.allowInsecureRpc === true,
+  });
   return new rpc.Server(config.rpcUrl, {
     // Only relevant for a local quickstart container on plain http.
     allowHttp: new URL(config.rpcUrl).protocol === "http:",

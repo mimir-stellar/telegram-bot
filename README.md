@@ -732,9 +732,11 @@ note. The chain remains authoritative if the bot version cannot decode an event.
 
 RPC configuration is read-only: `STELLAR_RPC_URL` must point to a Soroban RPC
 endpoint without embedded credentials (`user:pass@host` is rejected before
-startup, reporting only the affected configuration key), and
-`STELLAR_NETWORK_PASSPHRASE` controls network labeling for explorer links. The
-client sends no signing material and creates no wallet. Explorer path components
+startup, reporting only the affected configuration key). Non-loopback RPC
+endpoints must use `https://`; plain `http://` is accepted only for loopback
+hosts or when `ALLOW_INSECURE_RPC=true` is explicitly set for a trusted private
+network. `STELLAR_NETWORK_PASSPHRASE` controls network labeling for explorer
+links. The client sends no signing material and creates no wallet. Explorer path components
 are URL-encoded; custom `STELLAR_EXPLORER_BASE_URL` values are supported without
 changing cursor or decoder compatibility.
 
