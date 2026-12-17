@@ -95,7 +95,7 @@ Build the production multi-stage container image locally using the repository `D
 docker build -t mimir-telegram-bot:vX.Y.Z -t mimir-telegram-bot:latest .
 ```
 
-Verify that the image builds without errors and dependencies install cleanly via `npm ci --omit=dev`.
+Verify that the image builds without errors and dependencies install cleanly via `npm ci --omit=dev`. The build context excludes `data/`, `.env` and `.env.*` (except `.env.example`), logs, coverage output, and editor/OS files, so local state is not sent to the Docker daemon. Confirm the runner image still has `/app/dist` and the package files required by `npm start`; `/app/data` is created by the `Dockerfile` for the state volume.
 
 ---
 
