@@ -34,6 +34,7 @@ checks, typecheck, build, and the full test suite on every push and pull request
 
 ```bash
 npm run scan:secrets  # fail-fast scan for secret-shaped strings (CI runs it first)
+npm run scripts:check # fail when a package.json script points at a missing entry file
 npm run typecheck     # no-emit TypeScript check (tsc -p tsconfig.json --noEmit)
 npm run build         # compile src/ -> dist/
 npm test              # build, then run every tests/*.test.mjs with node's built-in runner

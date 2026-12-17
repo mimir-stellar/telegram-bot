@@ -64,6 +64,9 @@ jobs:
       - name: Lockfile reproducibility
         run: npm run lockfile:reproduce
 
+      - name: Script entry files
+        run: npm run scripts:check
+
       - name: Typecheck
         run: npm run typecheck
 
