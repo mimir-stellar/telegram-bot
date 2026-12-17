@@ -34,6 +34,7 @@ export const KNOWN_CONFIG_KEYS: ReadonlySet<string> = new Set([
   "STELLAR_NETWORK",
   "STELLAR_RPC_URL",
   "STELLAR_RPC_MAX_RESPONSE_BYTES",
+  "ALLOW_INSECURE_RPC",
   "STELLAR_HORIZON_URL",
   "STELLAR_NETWORK_PASSPHRASE",
   "STELLAR_EXPLORER_BASE_URL",
@@ -191,6 +192,8 @@ function resolveSettingValue(
       return redactUrl(config.rpcUrl);
     case "STELLAR_RPC_MAX_RESPONSE_BYTES":
       return String(config.rpcMaxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES);
+    case "ALLOW_INSECURE_RPC":
+      return String(config.allowInsecureRpc === true);
     case "STELLAR_HORIZON_URL":
       return redactUrl(config.horizonUrl);
     case "STELLAR_NETWORK_PASSPHRASE":

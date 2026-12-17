@@ -23,7 +23,8 @@ The `.env.example` file contains the base configuration. The bot uses strict env
 - `SQUAD_CONTRACT_ID`: The Mimir squad Soroban contract address. Required. Must be a valid `C...` strkey.
 
 ### Network Settings
-- `STELLAR_RPC_URL`: The Soroban RPC endpoint used to poll for events. (e.g., `https://soroban-testnet.stellar.org`). Must be a valid `http(s)` URL without embedded credentials (`user:pass@host`); invalid URLs fail fast before startup and report only the affected configuration key.
+- `STELLAR_RPC_URL`: The Soroban RPC endpoint used to poll for events. (e.g., `https://soroban-testnet.stellar.org`). Must be a valid `https` URL for non-loopback hosts, or `http` only for loopback hosts (`localhost`, `127.0.0.1`, `::1`), without embedded credentials (`user:pass@host`); invalid URLs fail fast before startup and report only the affected configuration key.
+- `ALLOW_INSECURE_RPC`: Optional boolean (default `false`). Set to `true` only when polling a trusted private network over plain `http://` (for example a container-local mock service such as `http://mock-rpc:8000`). It permits plain-http non-loopback Stellar RPC URLs; public endpoints should always use `https`.
 - `STELLAR_HORIZON_URL`: Used for generating transaction links. Must be a valid `http(s)` URL without embedded credentials.
 - `STELLAR_NETWORK_PASSPHRASE`: Must match the RPC network's passphrase.
 

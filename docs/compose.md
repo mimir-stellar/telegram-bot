@@ -31,6 +31,7 @@ The compose file sets the following environment variables for the `bot` service:
 
 - `MIMIR_PROFILE=mock` — uses mock profile settings (dry-run behaviour, no real Token).
 - `STELLAR_RPC_URL=http://mock-rpc:8000` — points the bot at the mock RPC service.
+- `ALLOW_INSECURE_RPC=true` — permits plain http to the non-loopback compose hostname `mock-rpc` for this local mock only.
 - `TELEGRAM_BOT_TOKEN=`${TELEGRAM_BOT_TOKEN:-}` — optional; leave unset to run with the fake Telegram client when available.
 
 Override any of these by exporting them in your shell or via an `.env` file before running compose.
