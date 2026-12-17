@@ -9,7 +9,7 @@ Every fix here is safe to perform without access to production secrets.
 
 | Error text (as logged or seen in `/status`) | HTTP / code | Likely cause | Fix |
 |---|---|---|---|
-| `Unauthorized` / `401 Unauthorized` | 401 | `BOT_TOKEN` is wrong, revoked, or malformed. | Verify the token shape with `/health` → config provenance. Generate a fresh token via [@BotFather](https://t.me/BotFather) (`/revoke` then `/token`), update `BOT_TOKEN` in your environment, and restart the process. |
+| `Unauthorized` / `401 Unauthorized` | 401 | `BOT_TOKEN` is wrong, revoked, or malformed. Startup exits with code `2` (`EXIT_BAD_TOKEN`) when Telegram rejects the token. | Verify the token shape with `/health` → config provenance. Generate a fresh token via [@BotFather](https://t.me/BotFather) (`/revoke` then `/token`), update `BOT_TOKEN` in your environment, and restart the process. Supervisors should alert on exit code `2` rather than blindly restarting. |
 | `Forbidden: bot was kicked from the group chat` | 403 | The bot was removed from the target group. | Re-add the bot to the chat, then confirm the `CHAT_ID` (or `MARKET_CHAT_ID` / `SQUAD_CHAT_ID`) is still correct. Restart the process after the bot is present again. |
 | `Forbidden: bot was blocked by the user` | 403 (`BOT_BLOCKED`) | A DM-style chat ID is configured but the recipient has blocked the bot. Classified as permanent (`BOT_BLOCKED`) and skips the transient retry loop. | Unblock the bot from the Telegram account, or switch to a group/channel chat ID where the bot has posting rights. |
 | `Bad Request: chat not found` | 400 (`CHAT_NOT_FOUND`) | The configured `CHAT_ID` does not exist or the bot has never been a member of that chat. Classified as permanent (`CHAT_NOT_FOUND`) and skips the transient retry loop. | Forward any message from the target chat to [@userinfobot](https://t.me/userinfobot) to confirm the numeric chat ID. Update the relevant `*_CHAT_ID` environment variable to match, then restart. |
@@ -75,8 +75,10 @@ how to clear or replay entries manually.
 | 401 | `Unauthorized` | The token itself is invalid or revoked. |
 | 403 | `bot was kicked` / `bot was blocked` / `not a member` | The token is valid but the bot lacks access to the specific chat. |
 
-A 401 means rotating the token is mandatory. A 403 means fixing chat membership
-or permissions, with the same token if it is otherwise healthy.
+A 401 means rotating the token is mandatory; startup exits with code `2`
+(`EXIT_BAD_TOKEN`) so supervisors can distinguish it from other startup failures
+(exit code `1`, `EXIT_ERROR`). A 403 means fixing chat membership or permissions,
+with the same token if it is otherwise healthy.
 
 ---
 

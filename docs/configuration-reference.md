@@ -71,6 +71,12 @@ Shareable event archives (JSONL captures produced by the archive helpers) can be
 
 ## Operational Behavior
 
+### Startup Exit Codes
+- `0` (`EXIT_OK`): clean shutdown after SIGTERM/SIGINT.
+- `1` (`EXIT_ERROR`): fatal startup error other than Telegram authentication — bad configuration (`ConfigError`), instance lock held, RPC unreachable at boot, or an unexpected startup failure. Supervisors should alert before retrying.
+- `2` (`EXIT_BAD_TOKEN`): Telegram rejected `BOT_TOKEN` at startup (HTTP 401 `Unauthorized`) during long-polling, `setWebhook`, or another Telegram startup call. Restarting will not help; replace the token.
+- `3` (`EXIT_RPC_PERSISTENT`): persistent RPC failure threshold reached during polling; safe to restart automatically.
+
 ### RPC Failures and Rate Limits
 - **Behavior**: If the Stellar RPC is unreachable, returns HTTP 5xx, or rate-limits the bot (HTTP 429), the polling cycle catches the error, logs a warning, and skips the cycle.
 - **Safeguard**: The bot does not crash. The next cycle attempts the poll again from the same cursor. The health endpoint will start reporting degraded if the failure duration exceeds `HEALTH_STALE_MS`.
