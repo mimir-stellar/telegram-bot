@@ -8,8 +8,6 @@
  *    them can derive rates with `rate()` / `increase()` reliably.
  *  - Gauges represent momentary state (e.g. consecutive_failures) that can
  *    go up or down.
- *  - RPC latency is a fixed-bucket histogram keyed by a constant provider
- *    identity and a bounded operation class; the RPC URL is never a label.
  *  - The output format is Prometheus text exposition v0.0.4, which every
  *    current Prometheus/OpenMetrics scraper understands.
  *  - Secrets: the /metrics response carries only operational counters derived
@@ -33,17 +31,8 @@
  */
 
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import type { Socket } from "node:net";
-
-const DEFAULT_HEALTH_SHUTDOWN_GRACE_MS = 2_000;
 import {
   DEFAULT_SERVICE_LEVEL_WINDOW_SIZE,
-  METRICS_RESET_MARKER_SCHEMA,
-  METRICS_RESET_MARKER_VERSION,
-  type AdvanceMetricsResetMarkerOptions,
-  type MetricsResetMarker,
-  type MetricsResetMarkerResult,
-  type ParseMetricsResetMarkerResult,
   type ServiceLevelCompleteness,
   type ServiceLevelDataGap,
   type ServiceLevelDeliverySuccess,
@@ -53,21 +42,11 @@ import {
   type ServiceLevelWindowOptions,
   type ServiceLevelWindowReport,
   ServiceLevelWindow,
-  advanceMetricsResetMarkerSync,
-  createMetricsResetMarker,
-  formatMetricsResetMarker,
   formatServiceLevelWindow,
-  parseMetricsResetMarker,
 } from "./stellar/metrics.js";
 
 export {
   DEFAULT_SERVICE_LEVEL_WINDOW_SIZE,
-  METRICS_RESET_MARKER_SCHEMA,
-  METRICS_RESET_MARKER_VERSION,
-  type AdvanceMetricsResetMarkerOptions,
-  type MetricsResetMarker,
-  type MetricsResetMarkerResult,
-  type ParseMetricsResetMarkerResult,
   type ServiceLevelCompleteness,
   type ServiceLevelDataGap,
   type ServiceLevelDeliverySuccess,
@@ -77,19 +56,168 @@ export {
   type ServiceLevelWindowOptions,
   type ServiceLevelWindowReport,
   ServiceLevelWindow,
-  advanceMetricsResetMarkerSync,
-  createMetricsResetMarker,
-  formatMetricsResetMarker,
   formatServiceLevelWindow,
-  parseMetricsResetMarker,
 };
 
-import {
-  RpcLatencyHistogram,
-  type RpcLatencySnapshot,
-} from "./stellar/metrics.js";
+// ── Metric types & label escaping ─────────────────────────────────────────────
 
-// ── Metric types ──────────────────────────────────────────────────────────────
+export type MetricLabelErrorCode =
+  | "INVALID_METRIC_NAME"
+  | "DUPLICATE_METRIC_NAME"
+  | "INVALID_LABEL_KEY"
+  | "RESERVED_LABEL_KEY"
+  | "UNDECLARED_LABEL_KEY"
+  | "MISSING_LABEL_KEY"
+  | "NON_STRING_LABEL_VALUE"
+  | "CONTROL_CHARACTER_IN_LABEL_VALUE"
+  | "NON_STRING_HELP"
+  | "CONTROL_CHARACTER_IN_HELP";
+
+/** Thrown when a metric name, label key, or label value violates exposition safety rules. */
+export class MetricLabelError extends Error {
+  readonly code: MetricLabelErrorCode;
+
+  constructor(code: MetricLabelErrorCode, message: string) {
+    super(message);
+    this.name = "MetricLabelError";
+    this.code = code;
+  }
+}
+
+const PROMETHEUS_METRIC_NAME_RE = /^[a-zA-Z_:][a-zA-Z0-9_:]*$/;
+const PROMETHEUS_LABEL_KEY_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+/**
+ * Disallowed ASCII C0, DEL, and C1 control characters in Prometheus label
+ * values. Line feed (`\n`, 0x0a) is the sole control character with a valid
+ * Prometheus v0.0.4 escape sequence (`\n`); all others (`\0`, `\r`, `\t`, ESC
+ * `\x1b`, BEL, DEL, C1 CSI `\x9b`, etc.) are rejected to prevent line-splitting
+ * and terminal/protocol control-character injection.
+ */
+const DISALLOWED_LABEL_CONTROL_CHAR_RE = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/;
+
+/** Validate a Prometheus metric name before registration or exposition. */
+export function validateMetricName(name: string): string {
+  if (typeof name !== "string" || !PROMETHEUS_METRIC_NAME_RE.test(name)) {
+    throw new MetricLabelError(
+      "INVALID_METRIC_NAME",
+      `Invalid Prometheus metric name: ${JSON.stringify(name)}`,
+    );
+  }
+  return name;
+}
+
+/**
+ * Validate a Prometheus label key before exposition.
+ * Rejects empty keys, reserved `__*` prefixes, punctuation, whitespace, and control characters.
+ */
+export function validateMetricLabelKey(key: string): string {
+  if (typeof key !== "string" || !PROMETHEUS_LABEL_KEY_RE.test(key)) {
+    throw new MetricLabelError(
+      "INVALID_LABEL_KEY",
+      `Invalid Prometheus label key: ${JSON.stringify(key)}`,
+    );
+  }
+  if (key.startsWith("__")) {
+    throw new MetricLabelError(
+      "RESERVED_LABEL_KEY",
+      `Prometheus label key ${JSON.stringify(key)} uses reserved "__" prefix`,
+    );
+  }
+  return key;
+}
+
+/**
+ * Escape a Prometheus v0.0.4 label value (`\` -> `\\`, `"` -> `\"`, `\n` -> `\n`)
+ * while rejecting disallowed C0/DEL/C1 control characters (`\r`, `\0`, `\x1b`, etc.).
+ */
+export function escapeMetricLabelValue(value: string): string {
+  if (typeof value !== "string") {
+    throw new MetricLabelError(
+      "NON_STRING_LABEL_VALUE",
+      `Prometheus label value must be a string; got ${typeof value}`,
+    );
+  }
+  const badMatch = DISALLOWED_LABEL_CONTROL_CHAR_RE.exec(value);
+  if (badMatch !== null) {
+    const codePoint = badMatch[0].charCodeAt(0);
+    const hex = `0x${codePoint.toString(16).padStart(2, "0")}`;
+    throw new MetricLabelError(
+      "CONTROL_CHARACTER_IN_LABEL_VALUE",
+      `Prometheus label value contains disallowed control character (${hex})`,
+    );
+  }
+  return value
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"')
+    .replace(/\n/g, "\\n");
+}
+
+/**
+ * Escape a Prometheus v0.0.4 `# HELP` docstring (`\` -> `\\`, `\n` -> `\n`)
+ * while rejecting disallowed C0/DEL/C1 control characters (`\r`, `\0`, `\x1b`, etc.)
+ * so help text can never break out of the comment line to inject samples.
+ */
+export function escapeMetricHelp(help: string): string {
+  if (typeof help !== "string") {
+    throw new MetricLabelError(
+      "NON_STRING_HELP",
+      `Prometheus HELP text must be a string; got ${typeof help}`,
+    );
+  }
+  const badMatch = DISALLOWED_LABEL_CONTROL_CHAR_RE.exec(help);
+  if (badMatch !== null) {
+    const codePoint = badMatch[0].charCodeAt(0);
+    const hex = `0x${codePoint.toString(16).padStart(2, "0")}`;
+    throw new MetricLabelError(
+      "CONTROL_CHARACTER_IN_HELP",
+      `Prometheus HELP text contains disallowed control character (${hex})`,
+    );
+  }
+  return help.replace(/\\/g, "\\\\").replace(/\n/g, "\\n");
+}
+
+/**
+ * Validate all label keys and escape all label values into a Prometheus
+ * `{k1="v1",k2="v2"}` block (or `""` when `labels` is empty/undefined).
+ */
+export function formatMetricLabels(labels?: Readonly<Record<string, string>>): string {
+  if (!labels) return "";
+  const entries = Object.entries(labels);
+  if (entries.length === 0) return "";
+  const parts: string[] = [];
+  for (const [rawKey, rawValue] of entries) {
+    const key = validateMetricLabelKey(rawKey);
+    const escapedValue = escapeMetricLabelValue(rawValue);
+    parts.push(`${key}="${escapedValue}"`);
+  }
+  return `{${parts.join(",")}}`;
+}
+
+/** The two Prometheus metric kinds this registry supports. */
+export type MetricType = "counter" | "gauge";
+
+/**
+ * Thrown when a name is registered a second time with a different type or a
+ * different help string. Identical re-registration is accepted silently.
+ *
+ * The message is deterministic and value-free: it names the metric name, the
+ * field that conflicted (`type` or `help`), and the existing vs. attempted
+ * values, so the caller can fix the mismatch without reading private state.
+ */
+export class MetricRegistrationError extends Error {
+  constructor(
+    public readonly metricName: string,
+    public readonly field: "type" | "help",
+    public readonly existing: string,
+    public readonly attempted: string,
+  ) {
+    super(
+      `Metric "${metricName}" is already registered with ${field} "${existing}"; ` +
+        `cannot re-register with ${field} "${attempted}"`,
+    );
+    this.name = "MetricRegistrationError";
+  }
+}
 
 export interface Counter {
   /** Increment by 1 (default) or by `delta` (must be ≥ 0). */
@@ -124,16 +252,18 @@ export interface Gauge {
   value(): number;
 }
 
-export interface CreateMetricsOptions {
-  /** Optional custom finite upper bounds (in ms) for RPC latency buckets. */
-  rpcLatencyBucketsMs?: readonly number[];
+export interface LabeledCounter {
+  /** Increment labeled series by 1 (default) or `delta` (must be ≥ 0). */
+  inc(labels: Readonly<Record<string, string>>, delta?: number): void;
+  /** Read current value for `labels` (`0` before first observation). */
+  value(labels: Readonly<Record<string, string>>): number;
 }
 
-export interface RpcLatencyMetrics {
-  /** Record one RPC latency observation; provider identity is always fixed. */
-  observe(operation: unknown, durationMs: number): void;
-  /** Read the fixed-bucket snapshot for the current process. */
-  snapshot(): RpcLatencySnapshot;
+export interface LabeledGauge {
+  /** Set labeled series to `value`. */
+  set(labels: Readonly<Record<string, string>>, value: number): void;
+  /** Read current value for `labels` (`0` before first observation). */
+  value(labels: Readonly<Record<string, string>>): number;
 }
 
 /** A running HTTP server returned by {@link MetricsRegistry.startServer}. */
@@ -201,20 +331,10 @@ export interface MetricsRegistry {
   lastNotificationAgeMs: Gauge;
   /** Maximum observed end-to-end notification age in ms across confirmed sends. */
   maxNotificationAgeMs: Gauge;
-  /**
-   * Monotonically increasing metrics reset generation persisted across restarts.
-   * Increments on each process start so operators can distinguish a restart from
-   * a real activity drop.
-   */
-  resetGeneration: Gauge;
-  /** Unix timestamp in seconds when the current metrics reset generation began. */
-  resetTimestampSeconds: Gauge;
-
-  /** Return a copy of the active versioned metrics reset marker. */
-  resetMarker(): MetricsResetMarker;
-
-  /** Return any non-fatal warning from loading or persisting the reset marker. */
-  resetMarkerWarning(): string | undefined;
+  /** Entries currently held in the dead-letter queue (0 when the queue is disabled). */
+  deadLetterEntries: Gauge;
+  /** Maximum entries the dead-letter queue can hold (0 when the queue is disabled). */
+  deadLetterCapacity: Gauge;
 
   /** Register a custom counter with validated Prometheus label keys. */
   registerLabeledCounter(
@@ -306,60 +426,19 @@ function makeGauge(): Gauge {
   };
 }
 
-const METRICS_PREFIX = "mimir_bot_";
-
-function makeLabeledCounter(name: string, help: string, labels: readonly string[]): LabeledCounter & { _name: string; _help: string; _labels: readonly string[]; _entries(): [string, number][] } {
-  const values = new Map<string, number>(labels.map((l) => [l, 0]));
-  const known = new Set<string>(labels);
-  return {
-    _name: name,
-    _help: help,
-    _labels: labels,
-    inc(reason: string, delta = 1): void {
-      if (delta < 0) throw new RangeError(`LabeledCounter.inc delta must be >= 0; got ${delta}`);
-      const key = known.has(reason) ? reason : "unknown";
-      values.set(key, (values.get(key) ?? 0) + delta);
-    },
-    value(reason: string): number {
-      return values.get(known.has(reason) ? reason : "unknown") ?? 0;
-    },
-    _entries(): [string, number][] {
-      return [...values.entries()];
-    },
-  };
-}
-
-export interface MetricsOptions {
-  /** Optional capacity of the bounded rolling service-level window. */
-  serviceLevelWindowSize?: number | undefined;
-  /**
-   * Optional path to a versioned JSON file persisting the metrics reset
-   * generation across restarts. When omitted, the registry starts at
-   * generation 1 in-memory without touching the filesystem.
-   */
-  resetMarkerFile?: string | undefined;
-  /** Optional clock returning Unix epoch ms for deterministic reset timestamps. */
-  now?: (() => number) | undefined;
+/**
+ * Internal record for one registered metric. `metric` is the live handle the
+ * caller mutates; `type` is what the `# TYPE` line must emit so a re-registered
+ * gauge can never be silently retyped as a counter (or vice versa).
+ */
+interface RegisteredMetric {
+  name: string;
+  type: MetricType;
+  help: string;
+  metric: Counter | Gauge;
 }
 
 export function createMetrics(options?: MetricsOptions): MetricsRegistry {
-  const markerResult: MetricsResetMarkerResult =
-    typeof options?.resetMarkerFile === "string" && options.resetMarkerFile.length > 0
-      ? advanceMetricsResetMarkerSync(options.resetMarkerFile, { now: options.now })
-      : {
-          marker: createMetricsResetMarker(1, options?.now ? options.now() : Date.now()),
-          persisted: false,
-        };
-  const activeResetMarker = markerResult.marker;
-  const activeResetMarkerWarning = markerResult.warning;
-  const droppedSamples = makeLabeledCounter(
-    `${METRICS_PREFIX}dropped_samples_total`,
-    "Metric samples dropped before exposure, by bounded reason.",
-    [...DROP_REASONS, "unknown"],
-  );
-  // Every gauge drops (and counts) non-finite samples instead of exposing them.
-  const makeGauge = (name: string, help: string) =>
-    makeFiniteGauge(name, help, (reason) => droppedSamples.inc(reason));
   const serviceLevel = new ServiceLevelWindow({
     windowSize: options?.serviceLevelWindowSize,
   });
@@ -451,16 +530,6 @@ export function createMetrics(options?: MetricsOptions): MetricsRegistry {
     `${METRICS_PREFIX}max_notification_age_ms`,
     "Maximum observed end-to-end notification age in milliseconds from ledger close time to confirmed send.",
   );
-  const resetGeneration = makeGauge(
-    `${METRICS_PREFIX}reset_generation`,
-    "Monotonically increasing metrics reset generation persisted across restarts (distinguishes restarts from real activity drops).",
-  );
-  const resetTimestampSeconds = makeGauge(
-    `${METRICS_PREFIX}reset_timestamp_seconds`,
-    "Unix timestamp in seconds when the current metrics reset generation started.",
-  );
-  resetGeneration.set(activeResetMarker.generation);
-  resetTimestampSeconds.set(Math.floor(activeResetMarker.resetAtMs / 1000));
 
   const counters = [
     pollCycles,
@@ -485,8 +554,8 @@ export function createMetrics(options?: MetricsOptions): MetricsRegistry {
     activityBaselineEvents,
     lastNotificationAgeMs,
     maxNotificationAgeMs,
-    resetGeneration,
-    resetTimestampSeconds,
+    deadLetterEntries,
+    deadLetterCapacity,
   ];
 
   /**
@@ -664,13 +733,6 @@ export function createMetrics(options?: MetricsOptions): MetricsRegistry {
         lines.push(`${family.name}${renderedLabels} ${val}`);
       }
     }
-
-    lines.push(
-      ...rpcLatencyHistogram.renderPrometheusLines(
-        `${METRICS_PREFIX}rpc_request_latency_ms`,
-        "Soroban RPC latency in milliseconds across fixed buckets by operation.",
-      ),
-    );
 
     // Prometheus text format requires a trailing newline.
     return lines.join("\n") + "\n";
@@ -853,14 +915,8 @@ export function createMetrics(options?: MetricsOptions): MetricsRegistry {
     notificationAgeTotalMs,
     lastNotificationAgeMs,
     maxNotificationAgeMs,
-    resetGeneration,
-    resetTimestampSeconds,
-    resetMarker(): MetricsResetMarker {
-      return { ...activeResetMarker };
-    },
-    resetMarkerWarning(): string | undefined {
-      return activeResetMarkerWarning;
-    },
+    deadLetterEntries,
+    deadLetterCapacity,
     recordNotificationAge,
     serviceLevel,
     serviceLevelReport(): ServiceLevelWindowReport {

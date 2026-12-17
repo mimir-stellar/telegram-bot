@@ -51,6 +51,23 @@ export interface CanonicalEventSummary {
   readonly eventName: string;
   /** Bounded single-line plain-text summary. */
   readonly summary: string;
+  /** Retained stake (stroops) for claim events, when present. */
+  readonly stake?: bigint | undefined;
+  /** Retained amount (stroops) for squad deposit events, when present. */
+  readonly amount?: bigint | undefined;
+}
+
+function retainedBigInt(value: unknown): bigint | undefined {
+  if (typeof value === "bigint") return value;
+  if (typeof value === "number" && Number.isSafeInteger(value)) return BigInt(value);
+  if (typeof value === "string" && value.trim() !== "") {
+    try {
+      return BigInt(value);
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -149,6 +166,9 @@ export function toCanonicalEventSummary(event: DecodedEvent): CanonicalEventSumm
   const canonicalId =
     eventKey(event) ??
     `${event.source}:${event.ledger}:${event.eventId || "unknown"}`;
+  const payload = event.payload as Record<string, unknown>;
+  const stake = retainedBigInt(payload.stake);
+  const amount = retainedBigInt(payload.amount);
   return {
     id: sanitizeSummaryText(canonicalId, 256) || `${event.source}:${event.ledger}`,
     source: event.source,
@@ -158,6 +178,8 @@ export function toCanonicalEventSummary(event: DecodedEvent): CanonicalEventSumm
     txHash: sanitizeSummaryText(event.txHash ?? "", 128),
     eventName: canonicalEventName(event),
     summary: summarizeDecodedEvent(event),
+    ...(stake !== undefined ? { stake } : {}),
+    ...(amount !== undefined ? { amount } : {}),
   };
 }
 

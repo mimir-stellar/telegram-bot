@@ -21,31 +21,6 @@ export class ScheduleParseError extends Error {
   }
 }
 
-/**
- * Bounds for per-destination digest intervals. A digest interval must be at
- * least one minute and at most one week so a misconfigured destination cannot
- * either spam every poll cycle or silently stall for months.
- */
-export const MIN_DIGEST_INTERVAL_MS = 60 * 1000;
-export const MAX_DIGEST_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
-
-/**
- * Validate a digest interval (in milliseconds) for a destination.
- * Throws {@link ScheduleParseError} when the value is non-finite, non-integer,
- * or outside [MIN_DIGEST_INTERVAL_MS, MAX_DIGEST_INTERVAL_MS].
- */
-export function validateDigestIntervalMs(intervalMs: number): number {
-  if (typeof intervalMs !== "number" || !Number.isFinite(intervalMs) || !Number.isInteger(intervalMs)) {
-    throw new ScheduleParseError("Digest interval must be a finite integer number of milliseconds");
-  }
-  if (intervalMs < MIN_DIGEST_INTERVAL_MS || intervalMs > MAX_DIGEST_INTERVAL_MS) {
-    throw new ScheduleParseError(
-      `Digest interval ${intervalMs}ms is out of bounds: must be between ${MIN_DIGEST_INTERVAL_MS}ms (1 minute) and ${MAX_DIGEST_INTERVAL_MS}ms (1 week)`,
-    );
-  }
-  return intervalMs;
-}
-
 const WEEKDAYS: Record<string, number> = {
   sun: 0,
   mon: 1,
@@ -138,64 +113,18 @@ export function nextRun(schedule: Schedule, nowMs: number): number {
   return candidate > nowMs ? candidate : candidate + MS_PER_WEEK;
 }
 
-export interface UtcPeriod {
-  /** Inclusive start of the UTC period in epoch milliseconds. */
-  startMs: number;
-  /** Exclusive end of the UTC period in epoch milliseconds. */
-  endMs: number;
-  /** ISO-8601 UTC timestamp for `startMs`. */
-  startIso: string;
-  /** ISO-8601 UTC timestamp for `endMs`. */
-  endIso: string;
-}
-
 /**
- * Compute the explicit UTC period `[startMs, endMs)` containing `atMs` for
- * the given `schedule` (start-inclusive, end-exclusive).
- *
- * All calculations use UTC epoch milliseconds and ISO-8601 UTC strings so
- * results are deterministic across host time zones.
+ * Normalize an event's chain close timestamp (`at`, unix seconds) into a
+ * strictly comparable rank for deterministic digest sorting. Positive finite
+ * timestamps sort chronologically; missing/zero/non-finite timestamps sort
+ * deterministically after known timestamps so tie-breaking falls through to
+ * canonical chain identity without violating transitivity.
  */
-export function utcPeriodFor(schedule: Schedule, atMs: number): UtcPeriod {
-  if (!Number.isFinite(atMs)) {
-    throw new ScheduleParseError("atMs must be a finite number");
+export function normalizeDigestEventTimestamp(at: unknown): number {
+  if (typeof at !== "number" || !Number.isFinite(at) || at <= 0) {
+    return Number.MAX_SAFE_INTEGER;
   }
-  const dayStart = startOfUtcDay(atMs);
-  let startMs: number;
-  let endMs: number;
-
-  if (schedule.kind === "daily") {
-    const todayRun = dayStart + schedule.minuteOfDay * 60 * 1000;
-    if (todayRun <= atMs) {
-      startMs = todayRun;
-      endMs = todayRun + MS_PER_DAY;
-    } else {
-      startMs = todayRun - MS_PER_DAY;
-      endMs = todayRun;
-    }
-  } else {
-    const targetDay = schedule.dayOfWeek;
-    if (targetDay === undefined) {
-      throw new ScheduleParseError("Weekly schedule is missing dayOfWeek");
-    }
-    const currentDay = utcWeekday(atMs);
-    const dayDelta = (targetDay - currentDay + 7) % 7;
-    const candidate = dayStart + dayDelta * MS_PER_DAY + schedule.minuteOfDay * 60 * 1000;
-    if (candidate <= atMs) {
-      startMs = candidate;
-      endMs = candidate + MS_PER_WEEK;
-    } else {
-      startMs = candidate - MS_PER_WEEK;
-      endMs = candidate;
-    }
-  }
-
-  return {
-    startMs,
-    endMs,
-    startIso: new Date(startMs).toISOString(),
-    endIso: new Date(endMs).toISOString(),
-  };
+  return Math.trunc(at);
 }
 
 export interface LastRunStore {
@@ -468,7 +397,7 @@ export class FileDigestDeliveryStore implements DigestDeliveryStore {
       this.maxBytes = Math.max(0, options.maxBytes ?? DEFAULT_DIGEST_DELIVERY_MAX_BYTES);
       this.now = options.now ?? Date.now;
     }
-    this.dir = dirname(this.filePath);
+    this.dir = path.dirname(this.filePath);
   }
 
   private async ensureDir(): Promise<void> {

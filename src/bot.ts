@@ -26,6 +26,7 @@ import {
   CALLBACK_PAUSE_CANCEL,
   CALLBACK_PAUSE_CONFIRM,
   chatAllowed,
+  commandArgumentAllowed,
   commandMenus,
   commandMetadata,
   isCommandForAnotherBot,
@@ -76,7 +77,6 @@ export {
 } from "./commands/runtime.js";
 export {
   aboutMessage,
-  categoriesMessage,
   helpMessage,
   contractsMessage,
   healthMessage,

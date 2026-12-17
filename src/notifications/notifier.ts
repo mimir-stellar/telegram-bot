@@ -9,7 +9,7 @@
  *   - {@link isMarkdownParseError} — classifier for Telegram entity-parse failures
  *   - {@link notifierSkips}    — counters for suppressed sends
  *   - {@link createNotifier}   — factory that returns the poller's send function
- *   - {@link describeTopicRoute} — bounded, redacted topic identifier label for diagnostics
+ *   - {@link previewRouting}   — read-only routing preview (no Telegram calls)
  *   - {@link routeStatus}      — actionable status when zero routes are active
  */
 
@@ -18,7 +18,12 @@ import type { Bot } from "grammy";
 
 import { applyChatMigration, type BotConfig } from "../config.js";
 import type { ContractSource } from "../stellar/decode.js";
-import { splitTelegramMessage, type ExplorerKeyboard } from "./format.js";
+import {
+  isTimeoutError,
+  safeErrorMessage,
+  splitTelegramMessage,
+  type ExplorerKeyboard,
+} from "./format.js";
 import { DEFAULT_SILENT_EVENTS, isSilent } from "./priority.js";
 import { retryDelayMs, type SendJournal } from "./send-journal.js";
 
@@ -51,12 +56,7 @@ export interface SendExtra {
   /**
    * Bounded identifiers for fallback logging only. Optional; never sent.
    */
-  eventRef?: {
-    eventId?: string | undefined;
-    ledger?: number | undefined;
-    source?: string | undefined;
-    correlationId?: string | undefined;
-  } | undefined;
+  eventRef?: { eventId?: string | undefined; ledger?: number | undefined; source?: string | undefined } | undefined;
   /**
    * Post the notification as a reply to this message, for chats that thread
    * their notifications. Optional: omitted from the payload entirely when
@@ -72,22 +72,17 @@ export interface SendExtra {
 // ── isMarkdownParseError ─────────────────────────────────────────────────────
 
 /**
- * True when a Telegram send failed because the requested parse mode could not
- * be used for the message.
- *
- * Two response families qualify:
- *  - entity/parse failures for MarkdownV2 (`can't parse entities`,
- *    `can't find end of the entity`);
- *  - an unsupported or unknown parse mode (`unsupported parse_mode`,
- *    `parse_mode is not supported`, `unknown parse mode`), which a Telegram
- *    deployment or proxy may return when it rejects the configured renderer.
+ * True when a Telegram send failed because the message text could not be
+ * parsed as MarkdownV2 entities.
  *
  * grammy (1.x) surfaces Bot API failures as `GrammyError` with `error_code`
- * and `description` straight from Telegram. The classifier requires error 400
- * when a numeric code is present, so rate limits (429), auth failures (401),
- * chat errors, and network `HttpError`s never qualify. Duck-typed errors
- * carrying the same Telegram description (mocks, wrapped rejections) match on
- * the phrasing alone when no numeric `error_code` is present.
+ * and `description` straight from Telegram, e.g. error 400 with
+ * `"Bad Request: can't parse entities: …"` or `"… can't find end of the
+ * entity …"`. The classifier matches that shape — error 400 plus the
+ * entity-parse phrasing — so rate limits (429), auth failures (401), chat
+ * errors, and network `HttpError`s never qualify. Duck-typed errors carrying
+ * the same Telegram description (mocks, wrapped rejections) match on the
+ * phrasing alone when no numeric `error_code` is present.
  */
 export function isMarkdownParseError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
@@ -95,45 +90,45 @@ export function isMarkdownParseError(err: unknown): boolean {
   const text = [record.description, record.message]
     .filter((part): part is string => typeof part === "string" && part !== "")
     .join(" ");
-  const parseFailure =
-    /can't parse entities|can't find end of the entity/i.test(text) ||
-    /unsupported parse[_ ]mode|unknown parse[_ ]mode|parse[_ ]mode (?:is )?(?:unsupported|not supported)/i.test(
-      text,
-    );
-  if (!parseFailure) return false;
+  if (!/can't parse entities|can't find end of the entity/i.test(text)) return false;
   if (typeof record.error_code === "number") return record.error_code === 400;
   return true;
 }
 
 /**
- * The most recent parse-mode fallback, for diagnostics and tests.
- *
- * `selectedMode` records which renderer actually delivered the event:
- * `markdown-v2` for the first attempt, `plain-text` for the fallback. Only
- * bounded, redacted values are stored — never message text, a token, or a raw
- * remote payload.
+ * Extract `parameters.migrate_to_chat_id` from a Telegram Bot API 400 error
+ * when a group chat has been upgraded to a supergroup. Returns `null` for any
+ * other error or invalid migration target.
  */
-export interface ParseFallbackDiagnostic {
-  at: number;
-  source: string;
-  selectedMode: "plain-text";
-  error: string;
-  eventRef?: SendExtra["eventRef"];
+export function extractMigrateToChatId(err: unknown): string | null {
+  if (!err || typeof err !== "object") return null;
+  const record = err as {
+    error_code?: unknown;
+    parameters?: { migrate_to_chat_id?: unknown } | undefined;
+  };
+  if (typeof record.error_code === "number" && record.error_code !== 400) {
+    return null;
+  }
+  const raw = record.parameters?.migrate_to_chat_id;
+  if (typeof raw === "number") {
+    return Number.isSafeInteger(raw) && raw !== 0 ? String(raw) : null;
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    return /^-?\d+$/.test(trimmed) && trimmed !== "0" ? trimmed : null;
+  }
+  return null;
 }
 
-export const notifierDiagnostics: { lastParseFallback: ParseFallbackDiagnostic | null } = {
-  lastParseFallback: null,
-};
-
-/** Test helper — resets the recorded fallback diagnostic. */
-export function resetNotifierDiagnostics(): void {
-  notifierDiagnostics.lastParseFallback = null;
+export interface NotifierOptions {
+  /** Optional callback invoked when a route is updated via `migrate_to_chat_id`. */
+  onRouteMigrated?: ((fromChatId: string, toChatId: string) => void) | undefined;
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
 /** Bounded log fragment identifying which event a fallback send belongs to. */
-function _eventRefLabel(eventRef: SendExtra["eventRef"]): string {
+function eventRefLabel(eventRef: SendExtra["eventRef"]): string {
   if (!eventRef) return "";
   const parts: string[] = [];
   if (typeof eventRef.source === "string" && eventRef.source) parts.push(eventRef.source);
@@ -141,34 +136,28 @@ function _eventRefLabel(eventRef: SendExtra["eventRef"]): string {
     parts.push(`ledger ${eventRef.ledger}`);
   }
   if (typeof eventRef.eventId === "string" && eventRef.eventId) parts.push(eventRef.eventId);
-  if (typeof eventRef.correlationId === "string" && eventRef.correlationId) {
-    parts.push(`correlation ${eventRef.correlationId}`);
-  }
   return parts.length > 0 ? ` (${parts.join(" ")})` : "";
 }
 
-/**
- * Redacted, bounded label for a Telegram destination used in operator
- * diagnostics. Distinguishes separate topics (`message_thread_id`) inside the
- * same chat while never exposing the raw chat identifier: the chat is reduced
- * to a short non-reversible fingerprint, and the topic id is kept only when
- * it is a positive safe integer.
- */
-export function describeTopicRoute(
-  chatId: string | number | undefined | null,
-  topicId?: number | undefined | null,
+/** Resolves the destination chat id for a contract source. */
+function resolveChatId(
+  config: Pick<BotConfig, "chatId" | "marketChatId" | "squadChatId"> & Partial<Pick<BotConfig, "chatIds">>,
+  source: ContractSource | undefined,
 ): string {
-  const chat = chatId === undefined || chatId === null ? "" : String(chatId);
-  let hash = 0;
-  for (let i = 0; i < chat.length; i += 1) {
-    hash = (hash * 31 + chat.charCodeAt(i)) >>> 0;
-  }
-  const chatLabel = chat === "" ? "chat:none" : `chat:${hash.toString(16).padStart(8, "0")}`;
-  const topicLabel =
-    typeof topicId === "number" && Number.isSafeInteger(topicId) && topicId > 0
-      ? `topic:${topicId}`
-      : "topic:default";
-  return `${chatLabel}/${topicLabel}`;
+  const defaultChat = config.chatId ?? config.chatIds?.[0] ?? "";
+  if (source === "market") return config.marketChatId || defaultChat;
+  if (source === "squad") return config.squadChatId || defaultChat;
+  return defaultChat;
+}
+
+/** Resolves whether link previews are disabled for a contract source. */
+function resolveLinkPreviewDisabled(
+  config: Partial<Pick<BotConfig, "linkPreviewMarket" | "linkPreviewSquad">>,
+  source: ContractSource | undefined,
+): boolean {
+  if (source === "market") return !config.linkPreviewMarket;
+  if (source === "squad") return !config.linkPreviewSquad;
+  return true;
 }
 
 // ── routeStatus ──────────────────────────────────────────────────────────────
@@ -342,98 +331,198 @@ export function createNotifier(
   config: Pick<BotConfig, "chatId" | "marketChatId" | "squadChatId" | "botToken"> &
     Partial<Pick<BotConfig, "chatIds" | "linkPreviewMarket" | "linkPreviewSquad" | "silentEvents">>,
   options?: NotifierOptions,
-): Notifier {
-  const migrations = new Map<string, string>();
-  void config.botToken;
+) {
+  const retry = options?.retry;
+  const retryNow = retry?.now ?? Date.now;
+  const retrySleep = retry?.sleep ?? defaultSleep;
+  const initialBackoffMs = Math.max(0, retry?.initialBackoffMs ?? DEFAULT_NOTIFIER_INITIAL_BACKOFF_MS);
+  const maxBackoffMs = Math.max(initialBackoffMs, retry?.maxBackoffMs ?? DEFAULT_NOTIFIER_MAX_BACKOFF_MS);
+  const scheduledRetries = new Map<string, { nextAttemptAt: number; attempts: number }>();
+  let retryStateLoaded = false;
 
-  function resolveMigratedChatId(chatId: string): string {
-    let current = chatId;
-    const seen = new Set<string>();
-    while (migrations.has(current) && !seen.has(current)) {
-      seen.add(current);
-      current = migrations.get(current)!;
+  async function ensureRetryStateLoaded(): Promise<void> {
+    if (!retry || retryStateLoaded) return;
+    retryStateLoaded = true;
+    try {
+      for (const entry of await retry.journal.loadPending()) {
+        if (typeof entry.nextAttemptAt === "number" && Number.isFinite(entry.nextAttemptAt)) {
+          scheduledRetries.set(entry.id, {
+            nextAttemptAt: entry.nextAttemptAt,
+            attempts: typeof entry.attempts === "number" && Number.isFinite(entry.attempts) ? entry.attempts : 1,
+          });
+        }
+      }
+    } catch (err) {
+      console.warn(
+        `[notifier] failed to load persisted retry schedule: ${safeErrorMessage(
+          err,
+          typeof config.botToken === "string" ? [config.botToken] : [],
+        )}`,
+      );
     }
-    return current;
   }
 
-  function migrateRoute(fromChatId: string, toChatId: string): boolean {
-    const from = fromChatId.trim();
-    const to = toChatId.trim();
-    if (!from || !to || from === to) return false;
-    // Prevent cyclic migrations (e.g. to -> ... -> from).
-    if (resolveMigratedChatId(to) === from) return false;
-    if (migrations.get(from) === to) return false;
-
-    migrations.set(from, to);
-    applyChatMigration(config, from, to);
-    console.warn(`[notifier] route migrated to supergroup chat id`);
-    options?.onRouteMigrated?.(from, to);
-    return true;
+  async function recordRetryFailure(eventId: string | undefined, err: unknown): Promise<void> {
+    if (!retry || !eventId) return;
+    const prevAttempts = scheduledRetries.get(eventId)?.attempts ?? 0;
+    const retryAfterMs = extractRetryAfterMs(err);
+    const delayMs =
+      retryAfterMs !== null
+        ? retryAfterMs
+        : Math.min(initialBackoffMs * 2 ** prevAttempts, maxBackoffMs);
+    const nextAttemptAt = retryNow() + delayMs;
+    const attempts = prevAttempts + 1;
+    scheduledRetries.set(eventId, { nextAttemptAt, attempts });
+    try {
+      await retry.journal.recordRetry(eventId, nextAttemptAt, attempts);
+    } catch (journalErr) {
+      console.warn(
+        `[notifier] failed to persist retry schedule for ${eventId}: ${safeErrorMessage(
+          journalErr,
+          typeof config.botToken === "string" ? [config.botToken] : [],
+        )}`,
+      );
+    }
   }
 
-  async function sendToChat(
-    chatId: string,
-    text: string,
-    notificationOptions: {
-      parse_mode: "MarkdownV2";
-      link_preview_options: { is_disabled: boolean };
-      disable_notification?: boolean;
-    },
-    _silentOption: { disable_notification?: boolean },
+  async function clearRetrySuccess(eventId: string | undefined): Promise<void> {
+    if (!retry || !eventId || !scheduledRetries.has(eventId)) return;
+    scheduledRetries.delete(eventId);
+    try {
+      await retry.journal.recordDone(eventId);
+    } catch (journalErr) {
+      console.warn(
+        `[notifier] failed to clear retry schedule for ${eventId}: ${safeErrorMessage(
+          journalErr,
+          typeof config.botToken === "string" ? [config.botToken] : [],
+        )}`,
+      );
+    }
+  }
+
+  return async (
+    text: string | null,
+    source?: ContractSource,
     extra?: SendExtra,
-    omitReplyTo = false,
-  ): Promise<void> {
-    const replyToMessageId = omitReplyTo ? undefined : extra?.replyToMessageId;
+  ): Promise<void> => {
+    if (typeof text !== "string" || text.trim() === "") {
+      notifierSkips.emptyText += 1;
+      // Only bounded metadata: which chat path and how short the render was —
+      // never the payload itself.
+      console.warn(
+        `[notifier] skipped empty message${eventRefLabel(extra?.eventRef)} ` +
+          `(source=${typeof source === "string" && source ? source.slice(0, 32) : "default"}, ` +
+          `chars=${typeof text === "string" ? text.length : -1})`,
+      );
+      return;
+    }
+
+    const eventId =
+      typeof extra?.eventRef?.eventId === "string" && extra.eventRef.eventId.length > 0
+        ? extra.eventRef.eventId
+        : undefined;
+
+    if (retry && eventId) {
+      await ensureRetryStateLoaded();
+      const scheduled = scheduledRetries.get(eventId);
+      if (scheduled) {
+        const waitMs = retryDelayMs(scheduled.nextAttemptAt, retryNow());
+        if (waitMs > 0) {
+          await retrySleep(waitMs);
+        }
+      }
+    }
+
+    const defaultChat = config.chatId ?? config.chatIds?.[0] ?? "";
+    const chatId = source === "market"
+      ? config.marketChatId || defaultChat
+      : source === "squad"
+        ? config.squadChatId || defaultChat
+        : defaultChat;
+
+    // Select link preview settings based on the contract source.
+    // Commands (where source is undefined) always use TELEGRAM_OPTIONS (disabled).
+    const linkPreviewDisabled = resolveLinkPreviewDisabled(config, source);
+
+    const silentOption = extra?.eventName && isSilent(extra.eventName, config.silentEvents ?? DEFAULT_SILENT_EVENTS)
+      ? { disable_notification: true }
+      : {};
+    const notificationOptions = {
+      parse_mode: "MarkdownV2" as const,
+      link_preview_options: { is_disabled: linkPreviewDisabled },
+      ...silentOption,
+    };
 
     // Oversized payloads go out as ordered chunks under Telegram's limit. The
     // thread reply rides on the first chunk and the explorer button on the
     // last, so the message reads exactly like the unsplit one.
     const parts = splitTelegramMessage(text);
     if (parts.length > 1) {
-      for (const [index, part] of parts.entries()) {
-        const res = await bot.api.sendMessage(chatId, part, {
-          ...notificationOptions,
-          ...(index === parts.length - 1 && extra?.reply_markup
-            ? { reply_markup: extra.reply_markup }
-            : {}),
-          ...(index === 0 && replyToMessageId !== undefined
-            ? { reply_parameters: { chat_id: chatId, message_id: replyToMessageId } }
-            : {}),
-        });
-        if (requireMessageId) assertDeliveryMessageId(res);
+      try {
+        for (const [index, part] of parts.entries()) {
+          await bot.api.sendMessage(chatId, part, {
+            ...notificationOptions,
+            ...(index === parts.length - 1 && extra?.reply_markup
+              ? { reply_markup: extra.reply_markup }
+              : {}),
+            ...(index === 0 && extra?.replyToMessageId !== undefined
+              ? { reply_parameters: { chat_id: chatId, message_id: extra.replyToMessageId } }
+              : {}),
+          });
+        }
+        await clearRetrySuccess(eventId);
+        return;
+      } catch (err) {
+        await recordRetryFailure(eventId, err);
+        throw err;
       }
-      return;
     }
 
-  async function ensureRetryStateLoaded(): Promise<void> {
-    if (!retry || retryStateLoaded) return;
-    retryStateLoaded = true;
     try {
-      const res = await bot.api.sendMessage(chatId, text, {
+      await bot.api.sendMessage(chatId, text, {
         ...notificationOptions,
         ...(extra?.reply_markup ? { reply_markup: extra.reply_markup } : {}),
-        ...(replyToMessageId !== undefined
-          ? { reply_parameters: { chat_id: chatId, message_id: replyToMessageId } }
+        ...(extra?.replyToMessageId !== undefined
+          ? { reply_parameters: { chat_id: chatId, message_id: extra.replyToMessageId } }
           : {}),
       });
-    } catch (err) {
-      throw err;
-    }
-  }
-
-  const notifier = (async (
-    text: string | null,
-    _source?: ContractSource,
-    extra?: SendExtra,
-  ): Promise<void> => {
-    if (typeof text !== "string" || text.trim() === "") {
-      notifierSkips.emptyText += 1;
+      await clearRetrySuccess(eventId);
       return;
+    } catch (err) {
+      // A blank fallback is no fallback: sending whitespace-only text would
+      // just draw the same 400, so the original parse error propagates.
+      const fallback = extra?.plainText;
+      if (typeof fallback !== "string" || fallback.trim() === "" || !isMarkdownParseError(err)) {
+        await recordRetryFailure(eventId, err);
+        throw err;
+      }
+      // Only bounded metadata is logged: the fallback outcome, the safe error
+      // category, and the caller-supplied event reference — never message
+      // text, tokens, or remote payloads.
+      console.warn(
+        `[notifier] MarkdownV2 rejected${eventRefLabel(extra?.eventRef)}, ` +
+          `retrying as plain text: ${safeErrorMessage(
+            err,
+            typeof config.botToken === "string" ? [config.botToken] : [],
+          )}`,
+      );
+      // Plain text (no parse mode), same per-source link preview setting.
+      try {
+        await bot.api.sendMessage(chatId, fallback, {
+          link_preview_options: notificationOptions.link_preview_options,
+          ...silentOption,
+          ...(extra?.reply_markup ? { reply_markup: extra.reply_markup } : {}),
+          ...(extra?.replyToMessageId !== undefined
+            ? { reply_parameters: { chat_id: chatId, message_id: extra.replyToMessageId } }
+            : {}),
+        });
+        await clearRetrySuccess(eventId);
+      } catch (fallbackErr) {
+        await recordRetryFailure(eventId, fallbackErr);
+        throw fallbackErr;
+      }
     }
-    await sendToChat(resolveChatId(config.chatId), text, { parse_mode: "MarkdownV2", link_preview_options: { is_disabled: true } }, {}, extra);
-  }) as Notifier;
+  };
 
-  notifier.migrateRoute = migrateRoute;
-  notifier.resolveChatId = resolveChatId;
-  return notifier;
+  return Object.assign(notify, { migrateRoute, resolveChatId: resolveMigratedChatId });
 }

@@ -135,6 +135,15 @@ export function redactTopicForDiagnostics(topicId: number | undefined): string {
   return `topic-${hash.toString(16).padStart(8, "0")}`;
 }
 
+export function retryDelayMs(
+  nextAttemptAt: number | undefined,
+  asOf: number = Date.now(),
+): number {
+  if (typeof nextAttemptAt !== "number" || !Number.isFinite(nextAttemptAt)) return 0;
+  if (typeof asOf !== "number" || !Number.isFinite(asOf)) return 0;
+  return Math.max(0, nextAttemptAt - asOf);
+}
+
 function line(entry: JournalEntry): string {
   return JSON.stringify(entry);
 }

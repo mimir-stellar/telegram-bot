@@ -23,6 +23,7 @@ import "./about.js";
 import "./menu.js";
 import "./status.js";
 import "./events.js";
+import "./activity.js";
 import "./audit.js";
 import "./contracts.js";
 import "./filters.js";
@@ -58,14 +59,19 @@ export function validateCommandCatalogue(options?: CommandConsistencyOptions): v
 }
 
 export {
+  CommandConsistencyError,
   commandAvailabilityReport,
+  commandMenus,
   commandMetadata,
   commandModule,
   defineCommand,
+  findCommandConsistencyIssues,
   formatCommandAvailabilityReport,
   registeredCommands,
   validateCommandConsistency,
   visibleCommandMetadata,
+  type CommandConsistencyIssue,
+  type CommandConsistencyOptions,
   type CommandAvailabilityCheck,
   type CommandAvailabilityCheckResult,
   type CommandAvailabilityEntry,
@@ -129,6 +135,12 @@ export {
   toCanonicalEventSummary,
   type CanonicalEventSummary,
 } from "./events.js";
+export {
+  activityCommand,
+  activityWindow,
+  resolveActivityEvents,
+  toActivityEvent,
+} from "./activity.js";
 export { logExportCommand } from "./log-export.js";
 export {
   matchPreviewCommand,
@@ -140,3 +152,4 @@ export {
   digestPreviewCommand,
   DIGEST_PREVIEW_UNAVAILABLE,
 } from "./digest-preview.js";
+

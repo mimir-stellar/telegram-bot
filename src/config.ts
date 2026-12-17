@@ -30,6 +30,7 @@
  * value the machine provided from one the file provided.
  */
 
+import { DEFAULT_MAX_RESPONSE_BYTES } from "./stellar/rpc-guard.js";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { createHash } from "node:crypto";
