@@ -22,7 +22,7 @@ export const followsCommand = defineCommand({
     }
 
     try {
-      const refs = deps.followStore.list(chatId);
+      const refs = await deps.followStore.list(chatId);
       if (refs.length === 0) {
         await ctx.reply(
           `ℹ️ *No active follows* for this chat\\.\n\nUse /follow \\<ref\\> to subscribe\\.`,

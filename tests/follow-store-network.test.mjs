@@ -62,7 +62,7 @@ test("a new store with network writes a version-2 file recording the passphrase"
     const filePath = path.join(dir, "follows.json");
     const store = createFollowStore({ filePath, network: TESTNET });
 
-    store.follow("chat:1", "market:abc");
+    await store.follow("chat:1", "market:abc");
 
     const raw = JSON.parse(await fs.promises.readFile(filePath, "utf8"));
     assert.equal(raw.version, 2, "file must be version 2");
@@ -76,7 +76,7 @@ test("a new store without network writes a version-1 file (backwards compat)", a
     const filePath = path.join(dir, "follows.json");
     const store = createFollowStore({ filePath });
 
-    store.follow("chat:1", "market:xyz");
+    await store.follow("chat:1", "market:xyz");
 
     const raw = JSON.parse(await fs.promises.readFile(filePath, "utf8"));
     assert.equal(raw.version, 1, "file without network option must stay version 1");
@@ -91,12 +91,12 @@ test("opening a version-2 file with the matching network works normally", async 
     const filePath = path.join(dir, "follows.json");
 
     const a = createFollowStore({ filePath, network: TESTNET });
-    a.follow("chat:1", "market:abc");
+    await a.follow("chat:1", "market:abc");
 
     const b = createFollowStore({ filePath, network: TESTNET });
-    assert.deepEqual(b.list("chat:1"), ["market:abc"]);
-    b.follow("chat:1", "market:def");
-    assert.deepEqual(b.list("chat:1"), ["market:abc", "market:def"]);
+    assert.deepEqual(await b.list("chat:1"), ["market:abc"]);
+    await b.follow("chat:1", "market:def");
+    assert.deepEqual(await b.list("chat:1"), ["market:abc", "market:def"]);
   });
 });
 
@@ -107,10 +107,10 @@ test("opening a version-2 file with a different network throws FollowStoreError"
     const filePath = path.join(dir, "follows.json");
 
     const a = createFollowStore({ filePath, network: TESTNET });
-    a.follow("chat:1", "market:abc");
+    await a.follow("chat:1", "market:abc");
 
     const b = createFollowStore({ filePath, network: MAINNET });
-    assert.throws(
+    await assert.rejects(
       () => b.list("chat:1"),
       (err) =>
         err.name === "FollowStoreError" &&
@@ -125,16 +125,15 @@ test("follow() on a mismatched network also throws", async () => {
     const filePath = path.join(dir, "follows.json");
 
     const a = createFollowStore({ filePath, network: MAINNET });
-    a.follow("chat:1", "market:a");
+    await a.follow("chat:1", "market:a");
 
     const b = createFollowStore({ filePath, network: TESTNET });
-    assert.throws(
-      () => b.follow("chat:1", "market:b"),
+    await assert.rejects(() => b.follow("chat:1", "market:b"),
       (err) => err.name === "FollowStoreError" && /different network/.test(err.message),
     );
     // Original chat data must be untouched.
     const c = createFollowStore({ filePath, network: MAINNET });
-    assert.deepEqual(c.list("chat:1"), ["market:a"]);
+    assert.deepEqual(await c.list("chat:1"), ["market:a"]);
   });
 });
 
@@ -151,7 +150,7 @@ test("opening a version-1 file with a network set throws FollowStoreError", asyn
     );
 
     const store = createFollowStore({ filePath, network: TESTNET });
-    assert.throws(
+    await assert.rejects(
       () => store.list("chat:1"),
       (err) =>
         err.name === "FollowStoreError" &&
@@ -174,7 +173,7 @@ test("migrateToNetwork upgrades a version-1 file and preserves follows", async (
     );
 
     const store = createFollowStore({ filePath, network: TESTNET });
-    store.migrateToNetwork(TESTNET);
+    await store.migrateToNetwork(TESTNET);
 
     const raw = JSON.parse(await fs.promises.readFile(filePath, "utf8"));
     assert.equal(raw.version, 2, "must upgrade to version 2");
@@ -193,12 +192,12 @@ test("after migrateToNetwork the store reads and writes normally", async () => {
     );
 
     const store = createFollowStore({ filePath, network: TESTNET });
-    store.migrateToNetwork(TESTNET);
+    await store.migrateToNetwork(TESTNET);
 
     // Now reads and writes must work without errors.
-    assert.deepEqual(store.list("chat:1"), ["market:abc"]);
-    store.follow("chat:1", "squad:s1");
-    assert.deepEqual(store.list("chat:1"), ["market:abc", "squad:s1"]);
+    assert.deepEqual(await store.list("chat:1"), ["market:abc"]);
+    await store.follow("chat:1", "squad:s1");
+    assert.deepEqual(await store.list("chat:1"), ["market:abc", "squad:s1"]);
   });
 });
 
@@ -206,7 +205,7 @@ test("migrateToNetwork throws when the file does not exist", async () => {
   await withTempDir(async (dir) => {
     const filePath = path.join(dir, "no-such-file.json");
     const store = createFollowStore({ filePath, network: TESTNET });
-    assert.throws(
+    await assert.rejects(
       () => store.migrateToNetwork(TESTNET),
       (err) =>
         err.name === "FollowStoreError" && /does not exist/.test(err.message),
@@ -218,9 +217,9 @@ test("migrateToNetwork throws when the file is already version 2", async () => {
   await withTempDir(async (dir) => {
     const filePath = path.join(dir, "follows.json");
     const store = createFollowStore({ filePath, network: TESTNET });
-    store.follow("chat:1", "market:abc"); // creates v2 file
+    await store.follow("chat:1", "market:abc"); // creates v2 file
 
-    assert.throws(
+    await assert.rejects(
       () => store.migrateToNetwork(TESTNET),
       (err) =>
         err.name === "FollowStoreError" && /already at version/.test(err.message),
@@ -250,12 +249,12 @@ test("stores without network option are unaffected by version-2 files from other
   await withTempDir(async (dir) => {
     const filePath = path.join(dir, "follows.json");
     const withNet = createFollowStore({ filePath, network: TESTNET });
-    withNet.follow("chat:1", "market:abc");
+    await withNet.follow("chat:1", "market:abc");
 
     // A legacy store (no network option) can still read and write.
     const legacy = createFollowStore({ filePath });
-    assert.deepEqual(legacy.list("chat:1"), ["market:abc"]);
-    legacy.follow("chat:1", "market:def");
-    assert.deepEqual(legacy.list("chat:1"), ["market:abc", "market:def"]);
+    assert.deepEqual(await legacy.list("chat:1"), ["market:abc"]);
+    await legacy.follow("chat:1", "market:def");
+    assert.deepEqual(await legacy.list("chat:1"), ["market:abc", "market:def"]);
   });
 });

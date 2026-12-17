@@ -92,7 +92,7 @@ export const followCommand = defineCommand({
     }
 
     try {
-      const added = deps.followStore.follow(chatId, arg);
+      const added = await deps.followStore.follow(chatId, arg);
       if (added) {
         await ctx.reply(
           `✅ *Following* \`${escapeMd(arg)}\`\nThis chat will receive notifications for this ref\\.`,
