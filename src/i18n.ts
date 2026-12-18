@@ -414,6 +414,57 @@ export interface ResumeMessages {
   stopped: string;
 }
 
+// ── Fee summary templates ─────────────────────────────────────────────────────
+
+/**
+ * Localized labels for the periodic fee-summary digest message.
+ * Dynamic USDC amounts and short addresses are supplied by the caller;
+ * only the structural labels come from the catalogue.
+ */
+export interface FeeSummaryTemplates {
+  /** Section heading rendered at the top of the message. */
+  heading: string;
+  /** Rendered when the window contains no fee events. */
+  noFees: string;
+  /** Label for the grand-total USDC line. */
+  totalLabel: string;
+  /** Label for the event-count line. */
+  eventsLabel: string;
+  /** Section heading for the per-contract breakdown. */
+  byContractHeading: string;
+  /** Section heading for the per-recipient breakdown. */
+  byRecipientHeading: string;
+}
+
+// ── Activity summary templates ────────────────────────────────────────────────
+
+/**
+ * Localized labels for the periodic activity-summary digest message.
+ * Counts and formatted timestamps are interpolated by the caller.
+ */
+export interface ActivitySummaryTemplates {
+  /** Section heading rendered at the top of the message. */
+  heading: string;
+  /** Label for the time window line, e.g. "Window: <from> — <to>". */
+  windowLabel(from: string, to: string): string;
+  /** Label for claims-created count. */
+  claimsCreatedLabel: string;
+  /** Label for claims-challenged count. */
+  claimsChallengedLabel: string;
+  /** Label for claims-resolved count. */
+  claimsResolvedLabel: string;
+  /** Label for squad-deposit count. */
+  squadDepositsLabel: string;
+  /** Label for squad-withdrawal count. */
+  squadWithdrawalsLabel: string;
+  /** Label for other-event count. */
+  otherLabel: string;
+  /** Label for total-stake USDC. */
+  totalStakeLabel: string;
+  /** Label for total-deposit-volume USDC. */
+  totalDepositVolumeLabel: string;
+}
+
 /** Every localized string the bot can render. */
 export interface Messages {
   helpTitle: string;
@@ -426,6 +477,8 @@ export interface Messages {
   notificationMd: NotificationMarkdownTemplates;
   notificationPlain: NotificationPlainTemplates;
   notificationHtml: NotificationHtmlTemplates;
+  feeSummary: FeeSummaryTemplates;
+  activitySummary: ActivitySummaryTemplates;
   explorerButtonText: string;
   mimirAppButtonText: string;
 }
@@ -677,6 +730,32 @@ export const NOTIFICATION_PLAIN: NotificationPlainTemplates = {
   },
 };
 
+// ── Fee summary (English) ────────────────────────────────────────────────────
+
+export const FEE_SUMMARY: FeeSummaryTemplates = {
+  heading: "**Fee summary**",
+  noFees: "No fees in window.",
+  totalLabel: "Total",
+  eventsLabel: "Events",
+  byContractHeading: "**By contract:**",
+  byRecipientHeading: "**By recipient:**",
+};
+
+// ── Activity summary (English) ───────────────────────────────────────────────
+
+export const ACTIVITY_SUMMARY: ActivitySummaryTemplates = {
+  heading: "**Activity summary**",
+  windowLabel: (from: string, to: string): string => `Window: ${from} — ${to}`,
+  claimsCreatedLabel: "Claims created",
+  claimsChallengedLabel: "Claims challenged",
+  claimsResolvedLabel: "Claims resolved",
+  squadDepositsLabel: "Squad deposits",
+  squadWithdrawalsLabel: "Squad withdrawals",
+  otherLabel: "Other events",
+  totalStakeLabel: "Total stake",
+  totalDepositVolumeLabel: "Total deposit volume",
+};
+
 // ── Explorer button (English) ────────────────────────────────────────────────
 
 /** Text shown on the Telegram inline keyboard button for explorer links. */
@@ -692,6 +771,32 @@ export const MIMIR_APP_BUTTON_TEXT = "Open in Mimir";
 // Same shape and MarkdownV2 rules as the English reference strings above.
 // Dynamic values arrive already escaped; static reserved characters are
 // escaped here.
+
+// ── Fee summary (Spanish) ────────────────────────────────────────────────────
+
+const ES_FEE_SUMMARY: FeeSummaryTemplates = {
+  heading: "**Resumen de comisiones**",
+  noFees: "Sin comisiones en el período.",
+  totalLabel: "Total",
+  eventsLabel: "Eventos",
+  byContractHeading: "**Por contrato:**",
+  byRecipientHeading: "**Por destinatario:**",
+};
+
+// ── Activity summary (Spanish) ───────────────────────────────────────────────
+
+const ES_ACTIVITY_SUMMARY: ActivitySummaryTemplates = {
+  heading: "**Resumen de actividad**",
+  windowLabel: (from: string, to: string): string => `Período: ${from} — ${to}`,
+  claimsCreatedLabel: "Reclamaciones creadas",
+  claimsChallengedLabel: "Reclamaciones impugnadas",
+  claimsResolvedLabel: "Reclamaciones resueltas",
+  squadDepositsLabel: "Depósitos en escuadrón",
+  squadWithdrawalsLabel: "Retiros de escuadrón",
+  otherLabel: "Otros eventos",
+  totalStakeLabel: "Apuesta total",
+  totalDepositVolumeLabel: "Volumen total de depósitos",
+};
 
 const ES_PAUSE_MESSAGES: PauseMessages = {
   paused:
@@ -1205,6 +1310,8 @@ export const EN_MESSAGES: Messages = {
   notificationMd: NOTIFICATION_MD,
   notificationPlain: NOTIFICATION_PLAIN,
   notificationHtml: NOTIFICATION_HTML,
+  feeSummary: FEE_SUMMARY,
+  activitySummary: ACTIVITY_SUMMARY,
   explorerButtonText: EXPLORER_BUTTON_TEXT,
   mimirAppButtonText: MIMIR_APP_BUTTON_TEXT,
 };
@@ -1223,6 +1330,8 @@ export const ES_MESSAGES: Messages = {
   notificationMd: ES_NOTIFICATION_MD,
   notificationPlain: ES_NOTIFICATION_PLAIN,
   notificationHtml: ES_NOTIFICATION_HTML,
+  feeSummary: ES_FEE_SUMMARY,
+  activitySummary: ES_ACTIVITY_SUMMARY,
   explorerButtonText: "Ver en el explorador",
   mimirAppButtonText: "Abrir en Mimir",
 };
