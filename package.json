@@ -15,6 +15,7 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "check:root-files": "node scripts/check-root-files.mjs",
+    "check:config-refs": "node scripts/check-config-references.mjs",
     "lockfile:check": "node scripts/check-lockfile.mjs",
     "lockfile:reproduce": "node scripts/check-lockfile.mjs --reproduce",
     "test": "npm run build && node --test --test-timeout=120000 tests/*.test.mjs dist/notifications/format.test.js && node --import tsx --test --test-timeout=120000 test/*.test.ts test/notifications/*.test.ts",
