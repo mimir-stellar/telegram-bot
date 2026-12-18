@@ -61,6 +61,92 @@ export interface DoctorOptions {
    * the check is exercisable without a real git repository.
    */
   sourceFiles?: string[];
+  logFormats?: readonly LogFormat[];
+  redactionProbes?: readonly RedactionProbe[];
+}
+
+export function defaultRedactionProbes(): RedactionProbe[] {
+  const registeredSecret = ["mimir-probe-", "registered-secret-01"].join("");
+  const botToken = ["123456789:", "AAFakeProbeTokenValue0123456789"].join("");
+  const stellarSeed = `S${"A".repeat(55)}`;
+  const userinfoSecret = ["probe", "pass", "123456"].join("");
+  const querySecret = ["probe", "query", "secret98765"].join("");
+  const bearerSecret = ["probe", "Bearer", "TokenValue12345"].join("");
+  const kvSecret = ["probe", "Kv", "SecretValue98765"].join("");
+
+  return [
+    { field: "registered_secret", value: registeredSecret, register: true },
+    { field: "bot_token", value: botToken },
+    { field: "stellar_seed", value: stellarSeed },
+    {
+      field: "rpc_url_userinfo",
+      value: `https://probeuser:${userinfoSecret}@rpc.example.invalid`,
+      canary: userinfoSecret,
+    },
+    {
+      field: "rpc_url_query",
+      value: `https://rpc.example.invalid/soroban${["?", "api_key", "="].join("")}${querySecret}`,
+      canary: querySecret,
+    },
+    {
+      field: "bearer_token",
+      value: `Bearer ${bearerSecret}`,
+      canary: bearerSecret,
+    },
+    {
+      field: "env_kv_secret",
+      value: `BOT_SECRET=${kvSecret}`,
+      canary: kvSecret,
+    },
+  ];
+}
+
+export function runRedactionSelfCheck(options: RedactionSelfCheckOptions = {}): CheckResult {
+  const formats = options.formats && options.formats.length > 0 ? options.formats : LOG_FORMATS;
+  const probes = options.probes ?? defaultRedactionProbes();
+  const leakedFields = new Set<string>();
+  const registeredSecrets = probes.filter((probe) => probe.register).map((probe) => probe.value);
+
+  for (const format of formats) {
+    const captured: string[] = [];
+    Logger.runWithConfig(
+      {
+        level: "debug",
+        format,
+        secrets: registeredSecrets,
+        sink: (_level, line) => {
+          captured.push(line);
+        },
+      },
+      () => {
+        for (const probe of probes) {
+          captured.length = 0;
+          Logger.info("doctor", `redaction self-check ${probe.field}=${probe.value}`, {
+            [probe.field]: probe.value,
+            nested: { [probe.field]: probe.value },
+          });
+          const canary = probe.canary ?? probe.value;
+          if (canary.length > 0 && captured.some((line) => line.includes(canary))) {
+            leakedFields.add(probe.field);
+          }
+        }
+      },
+    );
+  }
+
+  if (leakedFields.size > 0) {
+    return {
+      name: "redaction-policy",
+      status: "FAIL",
+      message: `Redaction policy self-check failed; leaked fields: ${[...leakedFields].join(", ")}`,
+    };
+  }
+
+  return {
+    name: "redaction-policy",
+    status: "OK",
+    message: `Redaction policy self-check passed (${probes.length} probes across ${formats.join(", ")} log formats)`,
+  };
 }
 
 export function parseSemver(v: string): [number, number, number] | null {
@@ -397,6 +483,13 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
     }
   }
 
+  // 7. Redaction policy self-check across all configured log formats
+  checks.push(
+    runRedactionSelfCheck({
+      formats: options.logFormats,
+      probes: options.redactionProbes,
+    }),
+  );
   // 7. Case-insensitive source-file collision check
   {
     let trackedFiles: string[];

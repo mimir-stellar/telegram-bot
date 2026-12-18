@@ -3,8 +3,13 @@ import test from "node:test";
 
 import {
   EVENT_PAYLOAD_SCHEMAS,
+  FilterDepthLimitError,
   FILTER_SCHEMA_VERSION,
   FilterParseError,
+  FilterTokenLimitError,
+  MAX_FILTER_DEPTH,
+  MAX_FILTER_TOKENS,
+  countFilterTokens,
   canonicalizeSchema,
   checkFilterStaleness,
   compileFilter,
@@ -315,6 +320,376 @@ test("parseUsdcStringToUnits: atomic unit conversion utility", () => {
   assert.throws(
     () => parseUsdcStringToUnits("1.00000000"),
     (err) => err instanceof FilterParseError && /exceeds maximum precision of 7 decimals/.test(err.message),
+  );
+});
+
+test("evaluateFilterRule: normalizes equivalent decimal USDC thresholds before comparison", () => {
+  const equivalentExpressions = [
+    "claim_challenged where stake >= 10.5",
+    "claim_challenged where stake >= 10.50",
+    "claim_challenged where stake >= 010.5000000",
+    "claim_challenged where stake >= 10.5 USDC",
+    "claim_challenged where stake >= $10.50",
+  ];
+
+  const belowEvent = mockEvent("market", {
+    name: "claim_challenged",
+    claimId: 1,
+    challenger: "GBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+    stake: 104_999_999n, // 10.4999999 USDC
+  });
+  const exactEvent = mockEvent("market", {
+    name: "claim_challenged",
+    claimId: 1,
+    challenger: "GBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+    stake: 105_000_000n, // 10.5000000 USDC
+  });
+  const aboveEvent = mockEvent("market", {
+    name: "claim_challenged",
+    claimId: 1,
+    challenger: "GBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+    stake: 105_000_001n, // 10.5000001 USDC
+  });
+
+  for (const expr of equivalentExpressions) {
+    const rule = parseFilterExpression(expr);
+    assert.equal(evaluateFilterRule(rule, belowEvent), false, `belowEvent failed for: ${expr}`);
+    assert.equal(evaluateFilterRule(rule, exactEvent), true, `exactEvent failed for: ${expr}`);
+    assert.equal(evaluateFilterRule(rule, aboveEvent), true, `aboveEvent failed for: ${expr}`);
+  }
+});
+
+test("parseFilterExpression: rejects bare and explicit decimal USDC thresholds exceeding 7 fractional digits", () => {
+  const invalidExpressions = [
+    "claim_challenged where stake >= 1.12345678",
+    "deposited where amount >= 1.00000000",
+    "claim_challenged where stake >= $1.00000000",
+    "deposited where amount == 0.00000001 USDC",
+  ];
+
+  for (const expr of invalidExpressions) {
+    assert.throws(
+      () => parseFilterExpression(expr),
+      (err) => err instanceof FilterParseError && /exceeds maximum precision of 7 decimals/.test(err.message),
+      `Expected FilterParseError for: ${expr}`,
+    );
+  }
+});
+
+// ----------------------------------------------------
+// Bounded Token Count & Nesting Depth Security Limits
+// ----------------------------------------------------
+
+test("countFilterTokens: accurately counts non-EOF tokens in valid expression", () => {
+  const count = countFilterTokens("claim_challenged where stake >= 100");
+  assert.equal(count, 5);
+});
+
+test("countFilterTokens: throws FilterTokenLimitError when token count exceeds limit", () => {
+  assert.throws(
+    () => countFilterTokens("claim_challenged where stake >= 100", 4),
+    (err) => {
+      assert.ok(err instanceof FilterTokenLimitError);
+      assert.equal(err.count, 5);
+      assert.equal(err.limit, 4);
+      assert.match(err.message, /exceeds maximum token limit of 4 \(got 5\)/);
+      return true;
+    },
+  );
+});
+
+test("parseFilterExpression: accepts expression within MAX_FILTER_TOKENS limit", () => {
+  // Build an expression with exactly MAX_FILTER_TOKENS tokens (100 tokens)
+  // "where category == 'cat'" is 4 tokens ("where", "category", "==", "'cat'")
+  // Each " or category == 'cat'" adds 4 tokens ("or", "category", "==", "'cat'")
+  // 4 + 24 * 4 = 100 tokens
+  const parts = ["where category == 'cat'"];
+  for (let i = 0; i < 24; i++) {
+    parts.push("or category == 'cat'");
+  }
+  const expr = parts.join(" ");
+  assert.equal(countFilterTokens(expr), MAX_FILTER_TOKENS);
+  const rule = parseFilterExpression(expr);
+  assert.ok(rule.condition);
+});
+
+test("parseFilterExpression: rejects expressions exceeding MAX_FILTER_TOKENS before AST parsing", () => {
+  // 101 tokens: 100 tokens + 1 extra
+  const parts = ["where category == 'cat'"];
+  for (let i = 0; i < 32; i++) {
+    parts.push("or category == 'cat'");
+  }
+  parts.push("or true"); // 2 more tokens -> 102 tokens
+  const expr = parts.join(" ");
+
+  assert.throws(
+    () => parseFilterExpression(expr),
+    (err) => {
+      assert.ok(err instanceof FilterTokenLimitError);
+      assert.equal(err.limit, MAX_FILTER_TOKENS);
+      assert.ok(err.count > MAX_FILTER_TOKENS);
+      assert.match(err.message, /exceeds maximum token limit/);
+      return true;
+    },
+  );
+});
+
+test("parseFilterExpression: respects custom maxTokens option", () => {
+  const expr = "claim_challenged where stake >= 100";
+  // 5 tokens, limit to 4
+  assert.throws(
+    () => parseFilterExpression(expr, { maxTokens: 4 }),
+    (err) => {
+      assert.ok(err instanceof FilterTokenLimitError);
+      assert.equal(err.limit, 4);
+      assert.equal(err.count, 5);
+      return true;
+    },
+  );
+
+  // limit to 5 succeeds
+  const rule = parseFilterExpression(expr, { maxTokens: 5 });
+  assert.equal(rule.eventName, "claim_challenged");
+});
+
+test("parseFilterExpression: accepts nesting depth up to MAX_FILTER_DEPTH", () => {
+  // Nesting depth 10: ((((((((((active == true))))))))))
+  const leftParens = "(".repeat(MAX_FILTER_DEPTH);
+  const rightParens = ")".repeat(MAX_FILTER_DEPTH);
+  const expr = `where ${leftParens}active == true${rightParens}`;
+  const rule = parseFilterExpression(expr);
+  assert.ok(rule.condition);
+});
+
+test("parseFilterExpression: rejects expressions exceeding MAX_FILTER_DEPTH to prevent call stack recursion", () => {
+  // Nesting depth 11: (((((((((((active == true)))))))))))
+  const leftParens = "(".repeat(MAX_FILTER_DEPTH + 1);
+  const rightParens = ")".repeat(MAX_FILTER_DEPTH + 1);
+  const expr = `where ${leftParens}active == true${rightParens}`;
+
+  assert.throws(
+    () => parseFilterExpression(expr),
+    (err) => {
+      assert.ok(err instanceof FilterDepthLimitError);
+      assert.equal(err.limit, MAX_FILTER_DEPTH);
+      assert.equal(err.depth, MAX_FILTER_DEPTH + 1);
+      assert.match(err.message, /exceeds maximum nesting depth of 10/);
+      return true;
+    },
+  );
+});
+
+test("parseFilterExpression: respects custom maxDepth option", () => {
+  const expr = "where ((active == true))"; // depth 2
+  assert.throws(
+    () => parseFilterExpression(expr, { maxDepth: 1 }),
+    (err) => {
+      assert.ok(err instanceof FilterDepthLimitError);
+      assert.equal(err.limit, 1);
+      assert.equal(err.depth, 2);
+      return true;
+    },
+  );
+
+  const rule = parseFilterExpression(expr, { maxDepth: 2 });
+  assert.ok(rule.condition);
+});
+
+// ----------------------------------------------------
+// Mixed-Unit Comparison Rejection & Non-USDC BigInt Fields
+// ----------------------------------------------------
+
+test("parseFilterExpression: rejects mixed-unit comparisons on identifiers and ledger numbers", () => {
+  const mixedCases = [
+    "claim_created where claimId >= 100 USDC",
+    "market_created where marketId == $5",
+    "market_created where deadline > 1000 USDC",
+    "market_created where feeBps <= 50 USDC",
+    "claim_resolved where confidence > 0.5 USDC",
+    "where claimId >= 100 USDC",
+    "where marketId == $10",
+    "where ledger >= 100 USDC",
+  ];
+
+  for (const expr of mixedCases) {
+    assert.throws(
+      () => parseFilterExpression(expr),
+      (err) => {
+        assert.ok(err instanceof FilterParseError, `Expected FilterParseError for: ${expr}`);
+        assert.match(err.message, /Mixed-unit comparison|is a number/);
+        return true;
+      },
+      `Should reject mixed-unit expression: ${expr}`,
+    );
+  }
+});
+
+test("parseFilterExpression: rejects mixed-unit and fractional comparisons on non-USDC bigint fields (shares)", () => {
+  for (const expr of [
+    "deposited where shares >= 100 USDC",
+    "deposited where shares >= $10",
+    "where shares >= 100 USDC",
+  ]) {
+    assert.throws(
+      () => parseFilterExpression(expr),
+      (err) => {
+        assert.ok(err instanceof FilterParseError);
+        assert.match(err.message, /Mixed-unit comparison.*shares.*not a USDC amount/);
+        return true;
+      },
+      `Should reject USDC literal on shares: ${expr}`,
+    );
+  }
+
+  assert.throws(
+    () => parseFilterExpression("deposited where shares >= 1.5"),
+    (err) => {
+      assert.ok(err instanceof FilterParseError);
+      assert.match(err.message, /Field "shares" is an integer, cannot compare with fractional number/);
+      return true;
+    },
+  );
+});
+
+test("evaluateFilterRule: evaluates non-USDC bigint field (shares) without USDC scaling", () => {
+  const rule = parseFilterExpression("deposited where shares >= 100");
+
+  const makeDeposit = (shares) =>
+    mockEvent("squad", {
+      name: "deposited",
+      marketId: 42,
+      side: 1,
+      participant: "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      amount: 500_000_000n,
+      shares,
+    });
+
+  assert.equal(evaluateFilterRule(rule, makeDeposit(99n)), false);
+  assert.equal(evaluateFilterRule(rule, makeDeposit(100n)), true);
+  assert.equal(evaluateFilterRule(rule, makeDeposit(150n)), true);
+});
+
+test("evaluateFilterRule: refuses mixed-unit coercion on manually constructed ASTs", () => {
+  const mixedIdRule = {
+    eventName: "claim_created",
+    rawExpression: "claim_created where claimId >= 1 USDC",
+    condition: {
+      type: "comparison",
+      op: ">=",
+      field: "claimId",
+      fieldPos: 20,
+      value: { kind: "usdc", atomic: 10_000_000n, rawDecimal: "1 USDC" },
+      valuePos: 31,
+    },
+  };
+  const claimEvent = mockEvent("market", {
+    name: "claim_created",
+    claimId: 5,
+    creator: "G...",
+    category: "crypto",
+  });
+  assert.equal(evaluateFilterRule(mixedIdRule, claimEvent), false);
+
+  const mixedSharesRule = {
+    eventName: "deposited",
+    rawExpression: "deposited where shares >= 1 USDC",
+    condition: {
+      type: "comparison",
+      op: ">=",
+      field: "shares",
+      fieldPos: 16,
+      value: { kind: "usdc", atomic: 10_000_000n, rawDecimal: "1 USDC" },
+      valuePos: 26,
+    },
+  };
+  const depositEvent = mockEvent("squad", {
+    name: "deposited",
+    marketId: 1,
+    side: 1,
+    participant: "G...",
+    amount: 50_000_000n,
+    shares: 50_000_000n,
+  });
+  assert.equal(evaluateFilterRule(mixedSharesRule, depositEvent), false);
+});
+test("parseFilterExpression: validation errors include exact source ranges and stable codes without echoing full expression", () => {
+  // Leading whitespace preserved in source range
+  const expr1 = "  claim_created where unknown_field == 'crypto'";
+  assert.throws(
+    () => parseFilterExpression(expr1),
+    (err) => {
+      assert.ok(err instanceof FilterParseError);
+      assert.equal(err.code, "FILTER_UNKNOWN_FIELD");
+      assert.deepEqual(err.range, { start: 22, end: 35 });
+      assert.equal(expr1.slice(err.range.start, err.range.end), "unknown_field");
+      assert.equal(err.message.includes(expr1.trim()), false);
+      return true;
+    },
+  );
+
+  // Unknown event name
+  const expr2 = "bad_event where claimId > 1";
+  assert.throws(
+    () => parseFilterExpression(expr2),
+    (err) => {
+      assert.ok(err instanceof FilterParseError);
+      assert.equal(err.code, "FILTER_UNKNOWN_EVENT");
+      assert.deepEqual(err.range, { start: 0, end: 9 });
+      assert.equal(expr2.slice(err.range.start, err.range.end), "bad_event");
+      return true;
+    },
+  );
+
+  // Type mismatch
+  const expr3 = "claim_created where claimId == 'not_a_num'";
+  assert.throws(
+    () => parseFilterExpression(expr3),
+    (err) => {
+      assert.ok(err instanceof FilterParseError);
+      assert.equal(err.code, "FILTER_TYPE_MISMATCH");
+      assert.deepEqual(err.range, { start: 31, end: 42 });
+      assert.equal(expr3.slice(err.range.start, err.range.end), "'not_a_num'");
+      return true;
+    },
+  );
+
+  // Unsupported operator on string field
+  const expr4 = "claim_created where category > 'a'";
+  assert.throws(
+    () => parseFilterExpression(expr4),
+    (err) => {
+      assert.ok(err instanceof FilterParseError);
+      assert.equal(err.code, "FILTER_OPERATOR_NOT_SUPPORTED");
+      assert.deepEqual(err.range, { start: 29, end: 30 });
+      assert.equal(expr4.slice(err.range.start, err.range.end), ">");
+      return true;
+    },
+  );
+
+  // USDC precision overflow
+  const expr5 = "claim_challenged where stake >= $1.12345678";
+  assert.throws(
+    () => parseFilterExpression(expr5),
+    (err) => {
+      assert.ok(err instanceof FilterParseError);
+      assert.equal(err.code, "FILTER_USDC_PRECISION");
+      assert.deepEqual(err.range, { start: 32, end: 43 });
+      assert.equal(expr5.slice(err.range.start, err.range.end), "$1.12345678");
+      return true;
+    },
+  );
+
+  // Token limit and depth limit errors carry codes and ranges
+  const expr6 = "where claimId == 1 and claimId == 2";
+  assert.throws(
+    () => parseFilterExpression(expr6, { maxTokens: 4 }),
+    (err) => {
+      assert.ok(err instanceof FilterTokenLimitError);
+      assert.equal(err.code, "FILTER_TOKEN_LIMIT");
+      assert.deepEqual(err.range, { start: 19, end: 22 });
+      assert.equal(expr6.slice(err.range.start, err.range.end), "and");
+      return true;
+    },
   );
 });
 

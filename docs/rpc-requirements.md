@@ -173,3 +173,10 @@ Untrusted `Retry-After` headers from RPC responses are validated and clamped at 
 
 - **Rejected values**: Negative delays, non-finite numbers (`NaN`, `Infinity`, `-Infinity`), non-numeric strings (including trailing garbage like `"10abc"`), and values that overflow to `Infinity` when converted to milliseconds return `null` so the poller falls back to its own bounded backoff.
 - **Authoritative cap**: Finite oversized delays are clamped to the configured `maxBackoffMs` (e.g. `targetMaxBackoff` in `src/poller.ts`).
+## 5. Multi-Provider Disagreement Tracking
+
+When comparing two RPC providers over the same closed ledger window (`ScanLedgerWindow` validated by `validateScanWindow` in `src/stellar/client.ts`), `compareProviderEvents` and `ProviderDisagreementTracker` in `src/stellar/rpc-guard.ts` compare canonical event identities (`eventKey` from `src/dedup.ts`):
+
+- **Symmetric comparison**: Reports `sharedCount`, `onlyInA`, `onlyInB`, `unidentifiableA`, and `unidentifiableB` without selecting an unverified winner.
+- **Unidentifiable events**: Events missing a derivable canonical identity increment `unidentifiableA` / `unidentifiableB` and force `disagrees: true` so unverifiable responses are never treated as agreement.
+- **Bounded tracking**: `ProviderDisagreementTracker` records per-window agreement/disagreement counts and retains up to `maxHistory` (default `100`) recent disagreements.

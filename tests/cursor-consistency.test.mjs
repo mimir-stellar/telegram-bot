@@ -390,7 +390,7 @@ test("checkCursor rejects a malformed cursor file without touching it", async ()
     const before = await fingerprint(data.root);
     await assert.rejects(
       checkCursor({ cursorFile: data.file("cursor.json"), archivePath: data.file("archive") }),
-      /cursor file is malformed or uses an unsupported schema/,
+      /cursor file .* is malformed JSON or uses an unsupported schema/,
     );
     assert.deepEqual(await fingerprint(data.root), before);
   }, "mimir-cursor-check-");
@@ -451,6 +451,6 @@ test("`cursor check` usage errors and the updated usage line", async () => {
 
     const usage = await runCli(["verify"], data.root);
     assert.equal(usage.code, 1);
-    assert.match(usage.stderr, /<backup\|restore\|history\|preview\|check>/);
+    assert.match(usage.stderr, /<inspect\|backup\|restore\|history\|preview\|check\|migrate>/);
   }, "mimir-cursor-check-");
 });

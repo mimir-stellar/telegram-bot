@@ -9,9 +9,13 @@ import test from "node:test";
 
 import {
   ReplayConsistencyError,
-  runReplayCli,
+  runReplayCli as runReplayCliRaw,
   validateReplayPageLedgerBoundaries,
 } from "../dist/stellar/replay.js";
+import { withPlanDigest } from "./helpers/replay-plan.mjs";
+
+// --send requires the reviewed plan digest; supply it as an operator would.
+const runReplayCli = (opts) => runReplayCliRaw({ ...opts, argv: withPlanDigest(opts.argv, opts.deps?.config) });
 import {
   MARKET_CONTRACT,
   SQUAD_CONTRACT,

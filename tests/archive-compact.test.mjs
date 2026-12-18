@@ -175,7 +175,7 @@ test("compactArchive aborts before replacing the source when a record is malform
     const archiveDir = tmp.file("archive");
     await buildArchive(archiveDir, [100, 200, 300]);
 
-    const [fileName] = await readdir(archiveDir);
+    const [fileName] = (await readdir(archiveDir)).filter((name) => name.endsWith(".jsonl"));
     await appendFile(path.join(archiveDir, fileName), '{"ledger":200,}\n', "utf8");
     const before = await snapshotDir(archiveDir);
 

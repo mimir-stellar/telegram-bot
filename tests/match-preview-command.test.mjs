@@ -135,9 +135,9 @@ test("handler: reports correct count from followStore", async () => {
 
   await withTempDir(async (dir) => {
     const store = createFollowStore({ filePath: dir + "/follows.json" });
-    store.follow("chat:1", "market:abc");
-    store.follow("chat:2", "market:abc");
-    store.follow("chat:3", "squad:m1");
+    await store.follow("chat:1", "market:abc");
+    await store.follow("chat:2", "market:abc");
+    await store.follow("chat:3", "squad:m1");
 
     const ctx = makeCtx({ text: "/matchpreview market:abc" });
     const deps = {
@@ -163,7 +163,7 @@ test("handler: reports 0 for a ref no one follows", async () => {
 
   await withTempDir(async (dir) => {
     const store = createFollowStore({ filePath: dir + "/follows.json" });
-    store.follow("chat:1", "squad:other");
+    await store.follow("chat:1", "squad:other");
 
     const ctx = makeCtx({ text: "/matchpreview market:nobody" });
     const deps = {
@@ -233,7 +233,7 @@ test("handler sends no notifications — only replies to the operator", async ()
 
   await withTempDir(async (dir) => {
     const store = createFollowStore({ filePath: dir + "/follows.json" });
-    store.follow("chat:5", "market:xyz");
+    await store.follow("chat:5", "market:xyz");
 
     const sendCalls = [];
     const ctx = {

@@ -130,8 +130,9 @@ export function isScannable(relPath) {
   const base = path.posix.basename(normalizedPath);
   // `.env.example` ships tracked placeholders; it is exactly the file a
   // careless edit turns into a real `.env`, so it is scanned on purpose.
-  if (base === ".env.example") return true;
-  if (base === ".env" || base.startsWith(".env.")) return false;
+  // Any other `.env.*` only reaches the scanner when it is tracked (git
+  // ignores it otherwise), which is exactly when a committed secret must fail.
+  if (base === ".env.example" || base.startsWith(".env.")) return true;
   return TEXT_SUFFIXES.some((suffix) => normalizedPath.endsWith(suffix));
 }
 

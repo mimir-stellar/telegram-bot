@@ -207,15 +207,40 @@ function pushBig(
   }
 }
 
+/**
+ * Sum per-identity volume buckets by bucket start so reconciliation keeps
+ * comparing one combined series per time bucket.
+ */
+function bucketsByStart(buckets: VolumeSeriesResult["buckets"]): Map<
+  number,
+  { challengeStake: bigint; squadDeposit: bigint; challengeCount: number; depositCount: number; eventCount: number }
+> {
+  const out = new Map<
+    number,
+    { challengeStake: bigint; squadDeposit: bigint; challengeCount: number; depositCount: number; eventCount: number }
+  >();
+  for (const bucket of buckets) {
+    const prev = out.get(bucket.startAt);
+    out.set(bucket.startAt, {
+      challengeStake: (prev?.challengeStake ?? 0n) + bucket.challengeStake,
+      squadDeposit: (prev?.squadDeposit ?? 0n) + bucket.squadDeposit,
+      challengeCount: (prev?.challengeCount ?? 0) + bucket.challengeCount,
+      depositCount: (prev?.depositCount ?? 0) + bucket.depositCount,
+      eventCount: (prev?.eventCount ?? 0) + bucket.eventCount,
+    });
+  }
+  return out;
+}
+
 function compareVolume(before: VolumeSeriesResult, after: VolumeSeriesResult): AggregateMismatch[] {
   const out: AggregateMismatch[] = [];
-  pushBig(out, "total", "challengeStake", BigInt(before.totalChallengeStake), BigInt(after.totalChallengeStake));
-  pushBig(out, "total", "squadDeposit", BigInt(before.totalSquadDeposit), BigInt(after.totalSquadDeposit));
+  pushBig(out, "total", "challengeStake", BigInt(before.totalChallengeStake ?? 0), BigInt(after.totalChallengeStake ?? 0));
+  pushBig(out, "total", "squadDeposit", BigInt(before.totalSquadDeposit ?? 0), BigInt(after.totalSquadDeposit ?? 0));
   pushNum(out, "volume", "total", "processedEvents", before.processedEvents, after.processedEvents);
   pushNum(out, "volume", "total", "skippedWithoutAt", before.skippedWithoutAt, after.skippedWithoutAt);
 
-  const b = new Map(before.buckets.map((bucket) => [bucket.startAt, bucket]));
-  const a = new Map(after.buckets.map((bucket) => [bucket.startAt, bucket]));
+  const b = bucketsByStart(before.buckets);
+  const a = bucketsByStart(after.buckets);
   const starts = [...new Set([...b.keys(), ...a.keys()])].sort((x, y) => x - y);
   for (const start of starts) {
     const key = new Date(start * 1000).toISOString();
@@ -363,8 +388,8 @@ export function reconcileCompaction(
       expectedEvents,
       unexpectedEvents,
       impact: {
-        challengeStake: (BigInt(fullVolume.totalChallengeStake) - BigInt(sharedVolume.totalChallengeStake)).toString(),
-        squadDeposit: (BigInt(fullVolume.totalSquadDeposit) - BigInt(sharedVolume.totalSquadDeposit)).toString(),
+        challengeStake: (BigInt(fullVolume.totalChallengeStake ?? 0) - BigInt(sharedVolume.totalChallengeStake ?? 0)).toString(),
+        squadDeposit: (BigInt(fullVolume.totalSquadDeposit ?? 0) - BigInt(sharedVolume.totalSquadDeposit ?? 0)).toString(),
         pairedClaims: pairedClaims(fullLatency) - pairedClaims(sharedLatency),
       },
     },

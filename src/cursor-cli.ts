@@ -16,17 +16,110 @@ import {
   formatCursorConsistencyReport,
   type CursorConsistencyReport,
 } from "./cursor-consistency.js";
+import { NETWORK_PASSPHRASES } from "./config.js";
 import { acquireInstanceLock } from "./instanceLock.js";
 import { readArchive } from "./stellar/archive.js";
 import {
   appendCursorRecoveryHistory,
+  checkCursorCas,
+  classifyCursorFsError,
+  computeCursorTargetFingerprint,
+  cursorDigest,
+  DuplicateCursorTargetError,
   parseAndMigrateCursorFile,
   snapshotCursorPositions,
   writeBackupMetadata,
   type CursorBackupMetadata,
   type CursorRecoveryPosition,
+  type CursorDiagnosticCode,
   type CursorRecoveryRecord,
 } from "./poller.js";
+
+export const CURSOR_USAGE =
+  "usage: npm run cursor -- <inspect|backup|restore|history|preview|check|migrate> [--file PATH] [--out PATH|--from PATH] " +
+  "[--if-match DIGEST] [--expected-source-digest DIGEST] [--to LEDGER] [--target NAME] " +
+  "[--retained-start LEDGER --retained-end LEDGER] [--archive PATH] [--market-contract ID] [--squad-contract ID] " +
+  "[--ack-replay] [--force] [--json]";
+
+export class CursorConflictError extends Error {
+  readonly code = "CURSOR_CONFLICT";
+  readonly target: "live" | "source";
+  readonly expected: string | null;
+  readonly actual: string | null;
+
+  constructor(
+    target: "live" | "source",
+    expected: string | null,
+    actual: string | null,
+    reason: string,
+  ) {
+    super(`conflict: ${target} cursor file changed since inspection (${reason}); live cursor preserved`);
+    this.name = "CursorConflictError";
+    this.target = target;
+    this.expected = expected;
+    this.actual = actual;
+  }
+}
+
+export interface InspectCursorOptions {
+  cursorFile: string;
+}
+
+export interface InspectCursorResult {
+  exists: boolean;
+  digest: string | null;
+  version: number | null;
+  targets: number;
+}
+
+export interface TargetFingerprintConfig {
+  networkPassphrase: string;
+  marketContractId: string;
+  squadContractId: string;
+}
+
+export interface MigrateCursorOptions extends TargetFingerprintConfig {
+  cursorFile: string;
+  lockFile: string;
+  force?: boolean;
+}
+
+export class CursorDiagnosticError extends Error {
+  readonly code: CursorDiagnosticCode;
+  readonly errno?: string | undefined;
+
+  constructor(code: CursorDiagnosticCode, message: string, errno?: string) {
+    super(`[${code}] ${message}`);
+    this.name = "CursorDiagnosticError";
+    this.code = code;
+    this.errno = errno;
+  }
+}
+
+function toCursorFsDiagnostic(err: unknown, targetPath: string, operation: string): CursorDiagnosticError {
+  if (err instanceof CursorDiagnosticError) return err;
+  const classified = classifyCursorFsError(err);
+  const errnoSuffix = classified.errnoCode ? ` (${classified.errnoCode})` : "";
+  if (classified.kind === "not_found") {
+    return new CursorDiagnosticError(
+      "CURSOR_NOT_FOUND",
+      `cursor file not found while ${operation} "${targetPath}"`,
+      classified.errnoCode,
+    );
+  }
+  if (classified.kind === "permission") {
+    return new CursorDiagnosticError(
+      "CURSOR_PERMISSION_DENIED",
+      `cursor directory or file permission failure while ${operation} "${targetPath}"${errnoSuffix}; existing files were preserved`,
+      classified.errnoCode,
+    );
+  }
+  return new CursorDiagnosticError(
+    "CURSOR_IO_ERROR",
+    `operational I/O failure while ${operation} "${targetPath}"${errnoSuffix}; existing files were preserved`,
+    classified.errnoCode,
+  );
+}
 
 export interface BackupCursorOptions {
   cursorFile: string;
@@ -45,6 +138,20 @@ export interface BackupCursorResult {
 
 export interface RestoreCursorOptions extends BackupCursorOptions {
   lockFile: string;
+  /** Configured network/contracts; binds or checks per-target fingerprints on restore. */
+  targets?: TargetFingerprintConfig;
+  /**
+   * Optional CAS digest of the live cursor file (`null` requires the live
+   * cursor file to be absent).
+   */
+  expectedLiveDigest?: string | null;
+  /** Optional CAS digest of the backup source file from an earlier inspection. */
+  expectedSourceDigest?: string;
+  /** Test hook invoked after reading/validating and before the atomic write. */
+  onBeforeWrite?: () => Promise<void> | void;
+  expectedTargets?: string[];
+  expectedNetwork?: string;
+  expectedContractIds?: Record<string, string>;
   now?: () => Date;
   ackReplay?: boolean;
 }
@@ -76,6 +183,14 @@ export interface RecoveryPreview {
   entries: RecoveryPreviewEntry[];
 }
 
+export interface RestoreCursorResult {
+  status: "restored";
+  version: number;
+  targets: number;
+  digest: string;
+  previousDigest: string | null;
+}
+
 async function exists(filePath: string): Promise<boolean> {
   try {
     await access(filePath);
@@ -96,7 +211,8 @@ async function canonicalizePath(filePath: string): Promise<string> {
     return normalizeCase(await realpath(resolved));
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
-      throw err;
+      // Same typed diagnostics as the read/write paths (permission vs I/O).
+      throw toCursorFsDiagnostic(err, resolved, "resolving");
     }
   }
 
@@ -115,7 +231,7 @@ async function canonicalizePath(filePath: string): Promise<string> {
       return normalizeCase(path.join(realParent, ...segments));
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
-        throw err;
+        throw toCursorFsDiagnostic(err, current, "resolving");
       }
     }
   }
@@ -131,14 +247,25 @@ export async function assertDifferentPaths(left: string, right: string): Promise
   }
 }
 
-function validateCursor(raw: string): ReturnType<typeof parseAndMigrateCursorFile> {
+function validateCursor(raw: string, filePath: string): ReturnType<typeof parseAndMigrateCursorFile> {
   try {
     return parseAndMigrateCursorFile(raw);
   } catch (err) {
     if (err instanceof DuplicateCursorTargetError) {
       throw err;
     }
-    throw new Error("cursor file is malformed or uses an unsupported schema");
+    throw new CursorDiagnosticError(
+      "CURSOR_CORRUPT_JSON",
+      `cursor file at "${filePath}" is malformed JSON or uses an unsupported schema`,
+    );
+  }
+}
+
+async function readCursorText(filePath: string): Promise<string> {
+  try {
+    return await readFile(filePath, "utf8");
+  } catch (err) {
+    throw toCursorFsDiagnostic(err, filePath, "reading");
   }
 }
 
@@ -177,7 +304,19 @@ async function readOptionalFile(filePath: string): Promise<string | null> {
   try {
     return await readFile(filePath, "utf8");
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    if (classifyCursorFsError(err).kind === "not_found") return null;
+    throw toCursorFsDiagnostic(err, filePath, "reading");
+  }
+}
+
+async function acquireCursorLock(lockFile: string): Promise<Awaited<ReturnType<typeof acquireInstanceLock>>> {
+  try {
+    return await acquireInstanceLock(lockFile);
+  } catch (err) {
+    const classified = classifyCursorFsError(err);
+    if (classified.kind === "permission" || classified.kind === "io") {
+      throw toCursorFsDiagnostic(err, lockFile, "acquiring lock at");
+    }
     throw err;
   }
 }
@@ -188,7 +327,7 @@ export async function inspectCursor(options: InspectCursorOptions): Promise<Insp
   if (raw === null) {
     return { exists: false, digest: null, version: null, targets: 0 };
   }
-  const parsed = validateCursor(raw);
+  const parsed = validateCursor(raw, options.cursorFile);
   return {
     exists: true,
     digest: cursorDigest(raw),
@@ -198,14 +337,14 @@ export async function inspectCursor(options: InspectCursorOptions): Promise<Insp
 }
 
 /** Copy a validated supported cursor snapshot without exposing cursor values. */
-export async function backupCursor(options: BackupCursorOptions): Promise<void> {
+export async function backupCursor(options: BackupCursorOptions): Promise<BackupCursorResult> {
   await assertDifferentPaths(options.cursorFile, options.backupFile);
-  const raw = await readFile(options.cursorFile, "utf8");
+  const raw = await readCursorText(options.cursorFile);
   const cas = checkCursorCas(raw, options.expectedDigest);
   if (!cas.ok) {
     throw new CursorConflictError("live", cas.expected, cas.actual, cas.reason);
   }
-  const parsed = validateCursor(raw);
+  const parsed = validateCursor(raw, options.cursorFile);
   if (!options.force && (await exists(options.backupFile))) {
     throw new Error(`backup already exists at ${options.backupFile}; pass --force to overwrite`);
   }
@@ -229,11 +368,23 @@ export async function backupCursor(options: BackupCursorOptions): Promise<void> 
   } catch {
     // Non-fatal if cursor directory is read-only
   }
+  const digest = cursorDigest(raw);
+  const version = parsed.file.version;
+  const targets = Object.keys(parsed.file.targets).length;
   console.log(
     `[cursor] backed up schema=v${version} targets=${targets} digest=${digest.slice(0, 12)} ` +
       `from ${options.cursorFile} to ${options.backupFile}`,
   );
   return { status: "backed_up", version, targets, digest };
+}
+
+function expectedFingerprints(
+  config: TargetFingerprintConfig,
+): Record<string, string> {
+  return {
+    market: computeCursorTargetFingerprint(config.networkPassphrase, config.marketContractId),
+    squad: computeCursorTargetFingerprint(config.networkPassphrase, config.squadContractId),
+  };
 }
 
 function validateBackupOwnership(
@@ -307,34 +458,73 @@ function validateBackupOwnership(
   }
 }
 
-function expectedFingerprints(
-  config: TargetFingerprintConfig,
-): Record<string, string> {
-  return {
-    market: computeCursorTargetFingerprint(config.networkPassphrase, config.marketContractId),
-    squad: computeCursorTargetFingerprint(config.networkPassphrase, config.squadContractId),
-  };
-}
-
-/** Restore a compatible cursor while holding the poller's exclusive lock. */
-export async function restoreCursor(options: RestoreCursorOptions): Promise<void> {
+/**
+ * Restore a compatible cursor while holding the poller's exclusive lock and
+ * enforcing compare-and-swap checks against both the live cursor and source
+ * backup file so concurrent edits never silently overwrite a newer cursor.
+ * The backup must also belong to this configuration (targets, network and
+ * contract ids), and the restore is appended to the cursor's recovery history.
+ */
+export async function restoreCursor(options: RestoreCursorOptions): Promise<RestoreCursorResult> {
   await assertDifferentPaths(options.cursorFile, options.backupFile);
-  const lock = await acquireInstanceLock(options.lockFile);
+  const initialSourceRaw = await readCursorText(options.backupFile);
+  const initialSourceDigest = cursorDigest(initialSourceRaw);
+  const sourceCas = checkCursorCas(initialSourceRaw, options.expectedSourceDigest);
+  if (!sourceCas.ok) {
+    throw new CursorConflictError("source", sourceCas.expected, sourceCas.actual, sourceCas.reason);
+  }
+  const parsed = validateCursor(initialSourceRaw, options.backupFile);
+
+  const lock = await acquireCursorLock(options.lockFile);
   try {
-    const raw = await readFile(options.backupFile, "utf8");
-    const parsed = validateCursor(raw);
-    const liveExists = await exists(options.cursorFile);
-    if (!options.force && liveExists) {
+    const liveRawBefore = await readOptionalFile(options.cursorFile);
+    const liveExpected =
+      options.expectedLiveDigest !== undefined
+        ? options.expectedLiveDigest
+        : options.expectedDigest;
+    const liveCasBefore = checkCursorCas(liveRawBefore, liveExpected);
+    if (!liveCasBefore.ok) {
+      throw new CursorConflictError(
+        "live",
+        liveCasBefore.expected,
+        liveCasBefore.actual,
+        liveCasBefore.reason,
+      );
+    }
+
+    if (!options.force && liveRawBefore !== null) {
       throw new Error(`cursor already exists at ${options.cursorFile}; pass --force to replace it`);
     }
 
+    validateBackupOwnership(parsed.file, liveRawBefore, options);
+    if (options.targets) {
+      const expected = expectedFingerprints(options.targets);
+      for (const [source, entry] of Object.entries(parsed.file.targets)) {
+        const expectedFp = expected[source];
+        if (!expectedFp) continue;
+        if (entry.fingerprint !== undefined && entry.fingerprint !== expectedFp) {
+          if (!options.force) {
+            throw new Error(
+              `backup target ${source} is bound to a different network or contract fingerprint; ` +
+                `pass --force to reset incompatible targets`,
+            );
+          }
+          parsed.file.targets[source] = {
+            cursor: null,
+            lastEventLedger: null,
+            fingerprint: expectedFp,
+          };
+        } else if (entry.fingerprint === undefined) {
+          entry.fingerprint = expectedFp;
+        }
+      }
+    }
     let before: Record<string, CursorRecoveryPosition> = {};
     let priorHistory: CursorRecoveryRecord[] = parsed.file.recoveryHistory ?? [];
     let liveGeneration = 0;
-    if (liveExists) {
+    if (liveRawBefore !== null) {
       try {
-        const liveRaw = await readFile(options.cursorFile, "utf8");
-        const liveParsed = parseAndMigrateCursorFile(liveRaw);
+        const liveParsed = parseAndMigrateCursorFile(liveRawBefore);
         before = snapshotCursorPositions(liveParsed.file.targets);
         priorHistory = liveParsed.file.recoveryHistory ?? [];
         liveGeneration = liveParsed.file.recoveryGeneration ?? 0;
@@ -350,7 +540,12 @@ export async function restoreCursor(options: RestoreCursorOptions): Promise<void
             ]),
           ),
         };
-        await writeBackupMetadata(options.cursorFile, liveMeta);
+        try {
+          await writeBackupMetadata(options.cursorFile, liveMeta);
+        } catch {
+          // Non-fatal, as in backupCursor: a metadata write failure must not
+          // erase the before-positions and history parsed above.
+        }
       } catch {
         // Unreadable or corrupt live cursor: record empty before-positions
         // without copying raw bytes or secrets into recovery history.
@@ -383,13 +578,42 @@ export async function restoreCursor(options: RestoreCursorOptions): Promise<void
       delete (nextFile as { replayAcknowledged?: boolean }).replayAcknowledged;
     }
 
+    if (options.onBeforeWrite) {
+      await options.onBeforeWrite();
+    }
+
+    // Re-verify both the recovery source and live cursor right before writing
+    // so any modification since inspection aborts and preserves the live cursor.
+    const latestSourceRaw = await readOptionalFile(options.backupFile);
+    const latestSourceCas = checkCursorCas(latestSourceRaw, initialSourceDigest);
+    if (!latestSourceCas.ok) {
+      throw new CursorConflictError(
+        "source",
+        latestSourceCas.expected,
+        latestSourceCas.actual,
+        latestSourceCas.reason,
+      );
+    }
+
+    const liveDigestBefore = liveRawBefore === null ? null : cursorDigest(liveRawBefore);
+    const liveRawNow = await readOptionalFile(options.cursorFile);
+    const liveCasNow = checkCursorCas(liveRawNow, liveDigestBefore);
+    if (!liveCasNow.ok) {
+      throw new CursorConflictError(
+        "live",
+        liveCasNow.expected,
+        liveCasNow.actual,
+        liveCasNow.reason,
+      );
+    }
+
     const normalized = `${JSON.stringify(nextFile, null, 2)}\n`;
     await writeAtomic(options.cursorFile, normalized, options.force === true);
     const digest = cursorDigest(normalized);
-    const version = parsed.file.version;
-    const targets = Object.keys(parsed.file.targets).length;
+    const version = nextFile.version;
+    const targets = Object.keys(nextFile.targets).length;
     console.log(
-      `[cursor] restored schema=v${nextFile.version} targets=${Object.keys(nextFile.targets).length} ` +
+      `[cursor] restored schema=v${version} targets=${targets} digest=${digest.slice(0, 12)} ` +
         `from ${options.backupFile} to ${options.cursorFile}${options.ackReplay ? " (replay acknowledged)" : ""}`,
     );
     return {
@@ -399,6 +623,61 @@ export async function restoreCursor(options: RestoreCursorOptions): Promise<void
       digest,
       previousDigest: liveDigestBefore,
     };
+  } finally {
+    await lock.release();
+  }
+}
+
+/**
+ * Explicitly migrate a persisted cursor file to the configured network and
+ * contract fingerprints while holding the poller's exclusive lock.
+ *
+ * Legacy targets without a fingerprint are bound in-place, preserving their
+ * cursor position. Targets bound to a different fingerprint are rejected
+ * unless `force` is true, in which case they are reset to a cold start.
+ */
+export async function migrateCursor(options: MigrateCursorOptions): Promise<{
+  bound: number;
+  reset: number;
+}> {
+  const lock = await acquireCursorLock(options.lockFile);
+  try {
+    const raw = await readCursorText(options.cursorFile);
+    const parsed = validateCursor(raw, options.cursorFile);
+    const expected = expectedFingerprints(options);
+    let bound = 0;
+    let reset = 0;
+
+    for (const [source, entry] of Object.entries(parsed.file.targets)) {
+      const expectedFp = expected[source];
+      if (!expectedFp) continue;
+      if (entry.fingerprint === undefined) {
+        entry.fingerprint = expectedFp;
+        bound += 1;
+      } else if (entry.fingerprint !== expectedFp) {
+        if (!options.force) {
+          throw new Error(
+            `cursor target ${source} is bound to a different network or contract fingerprint; ` +
+              `pass --force to reset incompatible targets`,
+          );
+        }
+        parsed.file.targets[source] = {
+          cursor: null,
+          lastEventLedger: null,
+          fingerprint: expectedFp,
+        };
+        reset += 1;
+      }
+    }
+
+    parsed.file.updatedAt = new Date().toISOString();
+    const normalized = `${JSON.stringify(parsed.file, null, 2)}\n`;
+    await writeAtomic(options.cursorFile, normalized, true);
+    console.log(
+      `[cursor] migrated schema=v${parsed.file.version} bound=${bound} reset=${reset} ` +
+        `at ${options.cursorFile}`,
+    );
+    return { bound, reset };
   } finally {
     await lock.release();
   }
@@ -422,8 +701,8 @@ export async function previewRecovery(options: RecoveryPreviewOptions): Promise<
     throw new Error("retained window start must not exceed end");
   }
 
-  const raw = await readFile(options.cursorFile, "utf8");
-  const parsed = validateCursor(raw);
+  const raw = await readCursorText(options.cursorFile);
+  const parsed = validateCursor(raw, options.cursorFile);
   const targetNames = options.target !== undefined ? [options.target] : Object.keys(parsed.file.targets);
   if (options.target !== undefined && !(options.target in parsed.file.targets)) {
     throw new Error(`target not found in cursor file: ${options.target}`);
@@ -517,8 +796,8 @@ export function summarizePositions(positions: Record<string, CursorRecoveryPosit
 
 /** Read and print the bounded recovery history from a validated cursor file. */
 export async function readCursorRecoveryHistory(cursorFile: string): Promise<CursorRecoveryRecord[]> {
-  const raw = await readFile(cursorFile, "utf8");
-  const parsed = validateCursor(raw);
+  const raw = await readCursorText(cursorFile);
+  const parsed = validateCursor(raw, cursorFile);
   return parsed.file.recoveryHistory ?? [];
 }
 
@@ -579,8 +858,8 @@ export interface CheckCursorOptions {
  * modified, whatever the result.
  */
 export async function checkCursor(options: CheckCursorOptions): Promise<CursorConsistencyReport> {
-  const raw = await readFile(options.cursorFile, "utf8");
-  const parsed = validateCursor(raw);
+  const raw = await readCursorText(options.cursorFile);
+  const parsed = validateCursor(raw, options.cursorFile);
   const records = await readScanArchiveRecords(options.archivePath);
   return checkCursorConsistency(parsed.file, records, {
     expectedContracts: options.expectedContracts,
@@ -598,6 +877,8 @@ interface CliOptions {
   archive?: string;
   marketContract?: string;
   squadContract?: string;
+  ifMatch?: string;
+  expectedSourceDigest?: string;
   force: boolean;
   json: boolean;
   ackReplay?: boolean;
@@ -608,7 +889,7 @@ function parseOptions(args: string[]): CliOptions {
   const seen = new Set<string>();
   const valued = new Set([
     "--file", "--out", "--from", "--target", "--to", "--retained-start", "--retained-end",
-    "--archive", "--market-contract", "--squad-contract",
+    "--archive", "--market-contract", "--squad-contract", "--if-match", "--expected-source-digest",
   ]);
 
   for (let index = 0; index < args.length; index += 1) {
@@ -651,6 +932,191 @@ function resolvePath(value: string): string {
   return path.resolve(process.cwd(), value);
 }
 
+export interface RunCursorCliOptions {
+  argv?: string[];
+  stdout?: (line: string) => void;
+  stderr?: (line: string) => void;
+}
+
+export async function runCursorCli(options: RunCursorCliOptions = {}): Promise<{ exitCode: number }> {
+  const argv = options.argv ?? process.argv.slice(2);
+  const out = options.stdout ?? ((line: string) => console.log(line));
+  const errOut = options.stderr ?? ((line: string) => console.error(line));
+
+  const [action, ...args] = argv;
+  if (
+    action !== "inspect" &&
+    action !== "backup" &&
+    action !== "restore" &&
+    action !== "history" &&
+    action !== "preview" &&
+    action !== "check" &&
+    action !== "migrate"
+  ) {
+    errOut(`[cursor] ${CURSOR_USAGE}`);
+    return { exitCode: 1 };
+  }
+
+  let parsedOptions: CliOptions;
+  try {
+    parsedOptions = parseOptions(args);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "invalid options";
+    errOut(`[cursor] ${message.replace(/\s+/g, " ").slice(0, 300)}`);
+    return { exitCode: 1 };
+  }
+
+  const cursorFile = resolvePath(parsedOptions.file ?? process.env.CURSOR_FILE ?? "./data/cursor.json");
+
+  try {
+    if (action === "check") {
+      if (!parsedOptions.archive) throw new Error("check requires --archive PATH");
+      const report = await checkCursor({
+        cursorFile,
+        archivePath: resolvePath(parsedOptions.archive),
+        expectedContracts: {
+          market: parsedOptions.marketContract ?? (process.env.MARKET_CONTRACT_ID || undefined),
+          squad: parsedOptions.squadContract ?? (process.env.SQUAD_CONTRACT_ID || undefined),
+        },
+      });
+      out(
+        (parsedOptions.json
+          ? `${JSON.stringify(report, null, 2)}\n`
+          : formatCursorConsistencyReport(report)
+        ).trimEnd(),
+      );
+      // Non-zero on any error finding so scripts can gate on it; nothing was written.
+      return { exitCode: report.consistent ? 0 : 1 };
+    }
+
+    if (action === "history") {
+      const history = await readCursorRecoveryHistory(cursorFile);
+      out(`[cursor] recovery history (${history.length}) for ${cursorFile}`);
+      for (const record of history) {
+        const targetPart = record.source ? ` source=${record.source}` : "";
+        out(
+          `  ${record.at} reason=${record.reason}${targetPart} ` +
+            `before=[${summarizePositions(record.before)}] after=[${summarizePositions(record.after)}]`,
+        );
+      }
+      return { exitCode: 0 };
+    }
+
+    if (action === "preview") {
+      if (!parsedOptions.to) throw new Error("preview requires --to LEDGER");
+      const preview = await previewRecovery({
+        cursorFile,
+        proposedLedger: parseLedger(parsedOptions.to, "--to"),
+        ...(parsedOptions.target !== undefined ? { target: parsedOptions.target } : {}),
+        ...(parsedOptions.retainedStart !== undefined
+          ? { retainedWindowStart: parseLedger(parsedOptions.retainedStart, "--retained-start") }
+          : {}),
+        ...(parsedOptions.retainedEnd !== undefined
+          ? { retainedWindowEnd: parseLedger(parsedOptions.retainedEnd, "--retained-end") }
+          : {}),
+      });
+      out(formatRecoveryPreview(preview));
+      return { exitCode: 0 };
+    }
+
+    if (action === "inspect") {
+      const result = await inspectCursor({ cursorFile });
+      if (parsedOptions.json) {
+        out(JSON.stringify({ file: cursorFile, ...result }, null, 2));
+      } else if (!result.exists) {
+        out(`[cursor] absent at ${cursorFile}`);
+      } else {
+        out(
+          `[cursor] schema=v${result.version} targets=${result.targets} digest=${result.digest} file=${cursorFile}`,
+        );
+      }
+      return { exitCode: 0 };
+    }
+
+    if (action === "backup") {
+      const backupFile = resolvePath(
+        parsedOptions.out ?? `${cursorFile}.${new Date().toISOString().replace(/[:.]/g, "-")}.bak`,
+      );
+      const result = await backupCursor({
+        cursorFile,
+        backupFile,
+        force: parsedOptions.force,
+        expectedDigest: parsedOptions.ifMatch,
+      });
+      if (parsedOptions.json) {
+        out(JSON.stringify({ file: cursorFile, backupFile, ...result }, null, 2));
+      }
+      return { exitCode: 0 };
+    }
+
+    if (action === "migrate") {
+      const targets = resolveTargetConfigFromEnv();
+      if (!targets) {
+        throw new Error("migrate requires MARKET_CONTRACT_ID and SQUAD_CONTRACT_ID");
+      }
+      const lockFile = resolvePath(process.env.INSTANCE_LOCK_FILE ?? "./data/poller.lock");
+      const result = await migrateCursor({
+        cursorFile,
+        lockFile,
+        force: parsedOptions.force,
+        ...targets,
+      });
+      if (parsedOptions.json) {
+        out(JSON.stringify({ file: cursorFile, ...result }, null, 2));
+      }
+      return { exitCode: 0 };
+    }
+
+    if (!parsedOptions.from) throw new Error("restore requires --from PATH");
+    const backupFile = resolvePath(parsedOptions.from);
+    const lockFile = resolvePath(process.env.INSTANCE_LOCK_FILE ?? "./data/poller.lock");
+    const expectedLiveDigest =
+      parsedOptions.ifMatch === undefined
+        ? undefined
+        : parsedOptions.ifMatch === "absent"
+          ? null
+          : parsedOptions.ifMatch;
+    const result = await restoreCursor({
+      cursorFile,
+      backupFile,
+      lockFile,
+      force: parsedOptions.force,
+      ackReplay: parsedOptions.ackReplay,
+      expectedLiveDigest,
+      expectedSourceDigest: parsedOptions.expectedSourceDigest,
+      targets: resolveTargetConfigFromEnv(),
+    });
+    if (parsedOptions.json) {
+      out(JSON.stringify({ file: cursorFile, backupFile, ...result }, null, 2));
+    }
+    return { exitCode: 0 };
+  } catch (err) {
+    if (err instanceof CursorConflictError) {
+      if (parsedOptions.json) {
+        out(
+          JSON.stringify(
+            {
+              status: "conflict",
+              target: err.target,
+              expected: err.expected,
+              actual: err.actual,
+              message: err.message,
+            },
+            null,
+            2,
+          ),
+        );
+      } else {
+        errOut(`[cursor] ${err.message}`);
+      }
+      return { exitCode: 1 };
+    }
+    const message = err instanceof Error ? err.message : "cursor command failed";
+    errOut(`[cursor] ${message.replace(/\s+/g, " ").slice(0, 300)}`);
+    return { exitCode: 1 };
+  }
+}
+
 function resolveTargetConfigFromEnv(): TargetFingerprintConfig | undefined {
   const marketContractId = process.env.MARKET_CONTRACT_ID?.trim();
   const squadContractId = process.env.SQUAD_CONTRACT_ID?.trim();
@@ -669,97 +1135,10 @@ function resolveTargetConfigFromEnv(): TargetFingerprintConfig | undefined {
 
 async function main(): Promise<void> {
   loadDotenv({ path: process.env.DOTENV_CONFIG_PATH || ".env" });
-  const [action, ...args] = process.argv.slice(2);
-  if (action !== "backup" && action !== "restore" && action !== "history" && action !== "preview" && action !== "check") {
-    throw new Error(
-      "usage: npm run cursor -- <backup|restore|history|preview|check> [--file PATH] [--out PATH|--from PATH] " +
-        "[--to LEDGER] [--target NAME] [--retained-start LEDGER --retained-end LEDGER] [--ack-replay] [--force] " +
-        "[--archive PATH [--json] [--market-contract ID] [--squad-contract ID]]",
-    );
+  const { exitCode } = await runCursorCli();
+  if (exitCode !== 0) {
+    process.exit(exitCode);
   }
-
-  const options = parseOptions(args);
-  const cursorFile = resolvePath(options.file ?? process.env.CURSOR_FILE ?? "./data/cursor.json");
-  if (action === "check") {
-    if (!options.archive) throw new Error("check requires --archive PATH");
-    const report = await checkCursor({
-      cursorFile,
-      archivePath: resolvePath(options.archive),
-      expectedContracts: {
-        market: options.marketContract ?? (process.env.MARKET_CONTRACT_ID || undefined),
-        squad: options.squadContract ?? (process.env.SQUAD_CONTRACT_ID || undefined),
-      },
-    });
-    process.stdout.write(
-      options.json ? `${JSON.stringify(report, null, 2)}\n` : formatCursorConsistencyReport(report),
-    );
-    // Non-zero on any error finding so scripts can gate on it; nothing was written.
-    if (!report.consistent) process.exitCode = 1;
-    return;
-  }
-  if (action === "history") {
-    const history = await readCursorRecoveryHistory(cursorFile);
-    console.log(`[cursor] recovery history (${history.length}) for ${cursorFile}`);
-    for (const record of history) {
-      const targetPart = record.source ? ` source=${record.source}` : "";
-      console.log(
-        `  ${record.at} reason=${record.reason}${targetPart} ` +
-          `before=[${summarizePositions(record.before)}] after=[${summarizePositions(record.after)}]`,
-      );
-    }
-    return;
-  }
-
-  if (action === "preview") {
-    if (!options.to) throw new Error("preview requires --to LEDGER");
-    const preview = await previewRecovery({
-      cursorFile,
-      proposedLedger: parseLedger(options.to, "--to"),
-      ...(options.target !== undefined ? { target: options.target } : {}),
-      ...(options.retainedStart !== undefined
-        ? { retainedWindowStart: parseLedger(options.retainedStart, "--retained-start") }
-        : {}),
-      ...(options.retainedEnd !== undefined
-        ? { retainedWindowEnd: parseLedger(options.retainedEnd, "--retained-end") }
-        : {}),
-    });
-    console.log(formatRecoveryPreview(preview));
-    return;
-  }
-
-  if (action === "backup") {
-    const backupFile = resolvePath(
-      options.out ?? `${cursorFile}.${new Date().toISOString().replace(/[:.]/g, "-")}.bak`,
-    );
-    await backupCursor({ cursorFile, backupFile, force: options.force });
-    return;
-  }
-
-  const lockFile = resolvePath(process.env.INSTANCE_LOCK_FILE ?? "./data/poller.lock");
-  if (action === "migrate") {
-    const targets = resolveTargetConfigFromEnv();
-    if (!targets) {
-      throw new Error("migrate requires MARKET_CONTRACT_ID and SQUAD_CONTRACT_ID");
-    }
-    await migrateCursor({
-      cursorFile,
-      lockFile,
-      force: options.force,
-      ...targets,
-    });
-    return;
-  }
-
-  if (!options.from) throw new Error("restore requires --from PATH");
-  const backupFile = resolvePath(options.from);
-  const lockFile = resolvePath(process.env.INSTANCE_LOCK_FILE ?? "./data/poller.lock");
-  await restoreCursor({
-    cursorFile,
-    backupFile,
-    lockFile,
-    force: options.force,
-    ackReplay: options.ackReplay,
-  });
 }
 
 const invokedPath = process.argv[1];

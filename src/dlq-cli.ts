@@ -18,7 +18,17 @@
  *   - Secrets are scrubbed via `safeErrorMessage` / `redactText`.
  *   - `ack` and `purge` without `--yes` perform a dry run and never modify disk.
  *   - `ack --yes` and `purge --yes` write atomically via the queue's persistence functions.
- *   - Unknown subcommands or bad arguments print usage and exit 2.
+ *   - `replay` always performs a dry-run plan: no Telegram requests or queue
+ *     mutations are made. It groups eligible entries by destination (redacted
+ *     chat id) so operators can confirm what would be resent.
+ *   - Stdout stays machine-readable: errors and diagnostics go to stderr.
+ *
+ * Exit codes:
+ *   - 0: success
+ *   - 1: unknown dead-letter entry (`show <id>` not found)
+ *   - 2: invalid CLI arguments or usage
+ *   - 3: malformed dead-letter file (invalid JSON or schema)
+ *   - 4: dead-letter file access or I/O failure
  */
 
 import { mkdir, rename, writeFile } from "node:fs/promises";
@@ -29,12 +39,18 @@ import { pathToFileURL } from "node:url";
 import {
   clearRecoveryCheckpoint,
   createDeadLetterQueue,
+  DEAD_LETTER_CHECKPOINT_MAX_IDS,
   DEAD_LETTER_MAX_ACK_IDS,
   DEAD_LETTER_MAX_ATTEMPTS,
   DEAD_LETTER_MAX_ENTRIES,
   DeadLetterAccessError,
+  DeadLetterDuplicateIdError,
   DeadLetterMalformedError,
+  loadRecoveryCheckpoint,
+  parseEntryTimestampMs,
+  summarizeDeadLetterAge,
   type DeadLetterEntry,
+  type DeadLetterIncidentBundle,
   type DeadLetterStatusSummary,
 } from "./deadLetter.js";
 import { formatDuration } from "./notifications/time.js";
@@ -50,7 +66,7 @@ export const DLQ_EXIT_CODES = {
 } as const;
 
 export const USAGE =
-  "usage: npm run dlq -- <list|show <id>|ack <id...> [--yes]|purge [--older-than <dur>] [--yes]> [--file PATH] [--json]";
+  "usage: npm run dlq -- <status|list|show <id>|ack <id...> [--yes]|purge [--older-than <dur>] [--yes]|recover [--checkpoint PATH] [--source <src>] [--limit <n>] [--reset-checkpoint] [--yes]|bundle [--out PATH]|replay> [--file PATH] [--json]";
 
 export class DlqUsageError extends Error {
   readonly exitCode = DLQ_EXIT_CODES.USAGE;
@@ -104,6 +120,62 @@ export interface PurgeDlqResult {
   remaining: number;
   purgedIds: string[];
   entries: DlqEntryView[];
+  chatId: string;
+}
+
+/** One entry in a replay plan group, with its eligibility reason. */
+export interface ReplayPlanEntry extends DlqEntryView {
+  /** true when attempts < maxAttempts, false when the entry is exhausted. */
+  eligible: boolean;
+  /** Human-readable reason for eligibility or ineligibility. */
+  reason: string;
+}
+
+/** A group of entries sharing the same destination (redacted chat id). */
+export interface ReplayPlanDestination {
+  /** Redacted destination chat id. */
+  chatId: string;
+  /** Entries that would be replayed (attempts < maxAttempts). */
+  eligible: ReplayPlanEntry[];
+  /** Entries that would not be replayed (attempts >= maxAttempts). */
+  ineligible: ReplayPlanEntry[];
+}
+
+/** Result of {@link planReplay}. Always a dry-run; no Telegram calls are made. */
+export interface ReplayPlanResult {
+  /** Always true: replay never mutates the queue or contacts Telegram. */
+  dryRun: true;
+  /** Total entries in the queue. */
+  total: number;
+  /** Entries that could be replayed. */
+  eligibleCount: number;
+  /** Entries that have exhausted their attempt budget. */
+  ineligibleCount: number;
+  /** Groups, one per distinct destination, in source-alphabetical order. */
+  destinations: ReplayPlanDestination[];
+}
+
+export interface ReplayPlanOptions extends ListDlqOptions {}
+export interface RecoverDlqOptions extends ListDlqOptions {
+  checkpointFile?: string;
+  source?: string;
+  limit?: number;
+  maxAcknowledgedIds?: number;
+  resetCheckpoint?: boolean;
+  yes?: boolean;
+  signal?: AbortSignal;
+  send?: (text: string, entry: DeadLetterEntry) => Promise<void>;
+}
+
+export interface RecoverDlqResult {
+  dryRun: boolean;
+  checkpointFile: string;
+  recovered: number;
+  skippedAcknowledged: number;
+  remaining: number;
+  interrupted: boolean;
+  completed: boolean;
+  acknowledgedCount: number;
   chatId: string;
 }
 
@@ -349,7 +421,8 @@ export async function inspectDeadLetters(options: ListDlqOptions): Promise<{
 }> {
   const queue = openQueue(options);
   await queue.load({ strict: true, quiet: true });
-  return queue.snapshot().map((entry) => toEntryView(entry, options));
+  const entries = queue.snapshot().map((entry) => toEntryView(entry, options));
+  return { entries, expired: queue.stats().expired };
 }
 
 /** Load and return a single dead-letter entry by id, or throw if not found. */
@@ -597,6 +670,41 @@ async function persistPurgedQueue(
 }
 
 /**
+ * Export a redacted dead-letter incident bundle with queue metadata and stable
+ * reason codes, omitting bot credentials and private destination identifiers.
+ */
+export async function exportDeadLetterBundle(
+  options: ExportBundleOptions,
+): Promise<DeadLetterIncidentBundle> {
+  const queue = openQueue(options);
+  await queue.load();
+  const rawBundle = queue.incidentBundle();
+  const chatIds = configuredChatIds(options.chatId);
+  const secrets = configuredSecrets(options.secrets);
+
+  const sanitized: DeadLetterIncidentBundle = {
+    schemaVersion: rawBundle.schemaVersion,
+    exportedAt: rawBundle.exportedAt,
+    queue: rawBundle.queue,
+    entries: rawBundle.entries.map((entry) => ({
+      ...entry,
+      id: sanitizeDlqText(entry.id, chatIds, secrets),
+      source: sanitizeDlqText(entry.source, chatIds, secrets),
+      eventName: sanitizeDlqText(entry.eventName, chatIds, secrets),
+    })),
+  };
+
+  if (options.outFile) {
+    await mkdir(path.dirname(options.outFile), { recursive: true });
+    const tmp = `${options.outFile}.tmp`;
+    await writeFile(tmp, `${JSON.stringify(sanitized, null, 2)}\n`, "utf8");
+    await rename(tmp, options.outFile);
+  }
+
+  return sanitized;
+}
+
+/**
  * Interruptible, resumable dead-letter recovery.
  *
  * Without `yes: true`, performs a dry run inspecting the queue and checkpoint
@@ -670,7 +778,7 @@ export async function recoverDeadLetters(
 }
 
 interface ParsedCliArgs {
-  subcommand: "list" | "show" | "ack" | "purge";
+  subcommand: "status" | "list" | "show" | "ack" | "purge" | "recover" | "bundle" | "replay";
   file?: string;
   out?: string;
   id?: string;
@@ -688,10 +796,14 @@ interface ParsedCliArgs {
 export function parseDlqArgs(argv: string[]): ParsedCliArgs {
   const [subcommand, ...rest] = argv;
   if (
+    subcommand !== "status" &&
     subcommand !== "list" &&
     subcommand !== "show" &&
     subcommand !== "ack" &&
-    subcommand !== "purge"
+    subcommand !== "purge" &&
+    subcommand !== "recover" &&
+    subcommand !== "bundle" &&
+    subcommand !== "replay"
   ) {
     throw new DlqUsageError(USAGE);
   }
@@ -709,8 +821,8 @@ export function parseDlqArgs(argv: string[]): ParsedCliArgs {
     const arg = rest[i]!;
 
     if (arg === "--yes") {
-      if (subcommand !== "purge" && subcommand !== "ack") {
-        throw new DlqUsageError(`--yes is only valid with ack or purge\n${USAGE}`);
+      if (subcommand !== "purge" && subcommand !== "recover" && subcommand !== "ack") {
+        throw new DlqUsageError(`--yes is only valid with ack, purge or recover\n${USAGE}`);
       }
       if (seen.has(arg)) throw new DlqUsageError(`duplicate ${arg} option\n${USAGE}`);
       seen.add(arg);
@@ -741,10 +853,14 @@ export function parseDlqArgs(argv: string[]): ParsedCliArgs {
       arg === "--chat-id" ||
       arg === "--checkpoint" ||
       arg === "--source" ||
-      arg === "--limit"
+      arg === "--limit" ||
+      arg === "--out"
     ) {
       if (arg === "--older-than" && subcommand !== "purge") {
         throw new DlqUsageError(`--older-than is only valid with purge\n${USAGE}`);
+      }
+      if (arg === "--out" && subcommand !== "bundle") {
+        throw new DlqUsageError(`--out is only valid with bundle\n${USAGE}`);
       }
       if (
         (arg === "--checkpoint" || arg === "--source" || arg === "--limit") &&
@@ -761,6 +877,7 @@ export function parseDlqArgs(argv: string[]): ParsedCliArgs {
       if (arg === "--file") parsed.file = value;
       else if (arg === "--older-than") parsed.olderThan = value;
       else if (arg === "--chat-id") parsed.chatId = value;
+      else if (arg === "--out") parsed.out = value;
       else if (arg === "--checkpoint") parsed.checkpoint = value;
       else if (arg === "--source") parsed.source = value;
       else if (arg === "--limit") {
@@ -810,6 +927,31 @@ function resolvePath(value: string): string {
   return path.resolve(process.cwd(), value);
 }
 
+function formatStatusOutput(
+  summary: DeadLetterStatusSummary,
+  filePath: string,
+  asJson: boolean,
+): string {
+  if (asJson) {
+    return `${JSON.stringify({ file: filePath, ...summary }, null, 2)}\n`;
+  }
+  if (summary.depth === 0) {
+    return `[dlq] status: depth=0 (empty) in ${filePath}`;
+  }
+  const sources = Object.entries(summary.bySource)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, count]) => `${key}=${count}`)
+    .join(", ");
+  const reasons = Object.entries(summary.byReason)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, count]) => `${key}=${count}`)
+    .join(", ");
+  return (
+    `[dlq] status: depth=${summary.depth} sources=[${sources}] reasons=[${reasons}] ` +
+    `maxAttempts=${summary.maxAttemptsSeen} oldest=${summary.oldestEnqueuedAt ?? "none"} ` +
+    `newest=${summary.newestEnqueuedAt ?? "none"} in ${filePath}`
+  );
+}
 function formatAgeLabel(ageMs: number | null): string | null {
   if (ageMs === null) return null;
   return formatDuration(Math.floor(ageMs / 1_000));
@@ -820,21 +962,45 @@ function formatListOutput(
   filePath: string,
   chatId: string,
   asJson: boolean,
+  nowMs: number,
   expired = 0,
 ): string {
   const ageSummary = summarizeDeadLetterAge(entries, nowMs);
   const oldestAge = formatAgeLabel(ageSummary.ageMs);
 
   if (asJson) {
-    return `${JSON.stringify({ file: filePath, chatId, depth: entries.length, expired, entries }, null, 2)}\n`;
+    return `${JSON.stringify(
+      {
+        file: filePath,
+        chatId,
+        depth: entries.length,
+        expired,
+        oldestEnqueuedAt: ageSummary.oldestEnqueuedAt,
+        oldestAgeMs: ageSummary.ageMs,
+        oldestAge,
+        missingTimestamps: ageSummary.missingTimestamps,
+        entries,
+      },
+      null,
+      2,
+    )}\n`;
   }
   if (entries.length === 0) {
     const expiredNote = expired > 0 ? `, expired=${expired}` : "";
     return `[dlq] 0 entries (chat=${chatId}${expiredNote}) in ${filePath}`;
   }
+  const missingSuffix =
+    ageSummary.missingTimestamps > 0
+      ? `, ${ageSummary.missingTimestamps} missing timestamp(s)`
+      : "";
+  const agePart =
+    oldestAge !== null
+      ? `age=${oldestAge}${missingSuffix}`
+      : `age=unknown (missing legacy timestamp${ageSummary.missingTimestamps > 1 ? "s" : ""})`;
   const expiredNote = expired > 0 ? `, expired=${expired}` : "";
+
   const lines = [
-    `[dlq] ${entries.length} entry(s) (chat=${chatId}${expiredNote}) in ${filePath}`,
+    `[dlq] ${entries.length} entry(s) (chat=${chatId}${expiredNote}, ${agePart}) in ${filePath}`,
     ...entries.map(
       (e) =>
         `  ${e.id}  enqueued=${e.enqueuedAt ?? "unknown"}  source=${e.source}  ledger=${e.ledger}  ` +
@@ -908,6 +1074,28 @@ function formatPurgeOutput(
   return (
     `[dlq] purged ${result.purged} entry(s), ${result.remaining} remaining ` +
     `(chat=${result.chatId}) in ${filePath}`
+  );
+}
+
+function formatRecoverOutput(
+  result: RecoverDlqResult,
+  filePath: string,
+  asJson: boolean,
+): string {
+  if (asJson) {
+    return `${JSON.stringify({ file: filePath, ...result }, null, 2)}\n`;
+  }
+  if (result.dryRun) {
+    return (
+      `[dlq] dry-run: would recover ${result.recovered} entry(s), ` +
+      `skip ${result.skippedAcknowledged} acknowledged, ${result.remaining} remaining ` +
+      `(checkpoint=${result.checkpointFile}, chat=${result.chatId}); pass --yes to write`
+    );
+  }
+  return (
+    `[dlq] recovered ${result.recovered} entry(s), skipped ${result.skippedAcknowledged} acknowledged, ` +
+    `${result.remaining} remaining (interrupted=${result.interrupted}, completed=${result.completed}, ` +
+    `checkpoint=${result.checkpointFile}, chat=${result.chatId})`
   );
 }
 
@@ -994,19 +1182,13 @@ export async function runDlqCli(
     if (parsed.subcommand === "list") {
       const { entries, expired } = await inspectDeadLetters(commonOptions);
       const chatId = resolveChatIdForSource("default", parsed.chatId);
-      out(formatListOutput(entries, filePath, chatId, parsed.json, expired).trimEnd());
+      out(formatListOutput(entries, filePath, chatId, parsed.json, nowMs, expired).trimEnd());
       return { exitCode: 0 };
     }
 
     if (parsed.subcommand === "show") {
       const entry = await showDeadLetter({ ...commonOptions, id: parsed.id! });
       out(formatShowOutput(entry, parsed.json, nowMs).trimEnd());
-      return { exitCode: 0 };
-    }
-
-    if (parsed.subcommand === "replay") {
-      const plan = await planReplay(commonOptions);
-      out(formatReplayPlanOutput(plan, filePath, parsed.json).trimEnd());
       return { exitCode: 0 };
     }
 
@@ -1020,7 +1202,37 @@ export async function runDlqCli(
       return { exitCode: 0 };
     }
 
-    const result = await purgeDeadLetters({
+    if (parsed.subcommand === "replay") {
+      const plan = await planReplay(commonOptions);
+      out(formatReplayPlanOutput(plan, filePath, parsed.json).trimEnd());
+      return { exitCode: 0 };
+    }
+
+    if (parsed.subcommand === "purge") {
+      const result = await purgeDeadLetters({
+        ...commonOptions,
+        olderThan: parsed.olderThan,
+        yes: parsed.yes,
+      });
+      out(formatPurgeOutput(result, filePath, parsed.json).trimEnd());
+      return { exitCode: 0 };
+    }
+
+    if (parsed.subcommand === "bundle") {
+      const outFile = parsed.out ? resolvePath(parsed.out) : undefined;
+      const bundle = await exportDeadLetterBundle({
+        ...commonOptions,
+        outFile,
+      });
+      if (outFile && !parsed.json) {
+        out(`[dlq] exported incident bundle (depth=${bundle.queue.depth}) to ${outFile}`);
+      } else {
+        out(JSON.stringify(bundle, null, 2));
+      }
+      return { exitCode: 0 };
+    }
+
+    const result = await recoverDeadLetters({
       ...commonOptions,
       checkpointFile: parsed.checkpoint ? resolvePath(parsed.checkpoint) : undefined,
       source: parsed.source,
@@ -1046,6 +1258,12 @@ export async function runDlqCli(
     if (err instanceof DeadLetterAccessError) {
       errOut(`[dlq] ${boundText(err.message, 300)}`);
       return { exitCode: DLQ_EXIT_CODES.ACCESS_ERROR };
+    }
+    if (err instanceof DeadLetterDuplicateIdError) {
+      // Duplicate ids are malformed file content; the ids embed chat ids, so redact.
+      const message = sanitizeDlqText(err.message, configuredChatIds(parsed.chatId), configuredSecrets());
+      errOut(`[dlq] ${boundText(message, 300)}`);
+      return { exitCode: DLQ_EXIT_CODES.MALFORMED_FILE };
     }
     const rawMessage = err instanceof Error ? err.message : "dlq command failed";
     const message = sanitizeDlqText(

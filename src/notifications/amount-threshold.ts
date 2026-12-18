@@ -11,6 +11,16 @@
  */
 
 import type { DecodedEvent } from "../stellar/decode.js";
+import type { SourceRange } from "./filter-expr.js";
+
+/** Stable machine-readable error codes for USDC threshold validation. */
+export type InvalidThresholdCode =
+  | "THRESHOLD_NOT_STRING"
+  | "THRESHOLD_EMPTY"
+  | "THRESHOLD_NEGATIVE"
+  | "THRESHOLD_LEADING_PLUS"
+  | "THRESHOLD_MALFORMED"
+  | "THRESHOLD_PRECISION_EXCEEDED";
 import {
   compileFilterExpression,
   type CompiledFilterRule,

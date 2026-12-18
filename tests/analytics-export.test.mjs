@@ -124,14 +124,15 @@ test("a fully paired, clean input is complete", () => {
   assert.equal(s.complete, true);
 });
 
-test("empty input gives null bounds and zero totals", () => {
+test("empty input gives null bounds and null totals", () => {
   for (const input of [[], null, undefined]) {
     const s = buildAnalyticsSummary(input, { bucket: "hour" });
     assert.equal(s.input.timeBounds, null);
     assert.equal(s.input.ledgerBounds, null);
     assert.equal(s.volume.bounds, null);
     assert.deepEqual(s.volume.buckets, []);
-    assert.deepEqual(s.volume.totals, { challengeStake: "0", squadDeposit: "0" });
+    // No observed events: totals are unknown (null), not a measured zero (#1137).
+    assert.deepEqual(s.volume.totals, { challengeStake: null, squadDeposit: null });
     assert.equal(s.latency.resolved.p50, null);
     assert.equal(s.complete, true);
   }

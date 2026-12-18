@@ -63,7 +63,7 @@ export const matchPreviewCommand = defineCommand({
       return;
     }
 
-    const count = deps.followStore ? deps.followStore.followersOf(arg).length : 0;
+    const count = deps.followStore ? (await deps.followStore.followersOf(arg)).length : 0;
 
     await ctx.reply(matchPreviewMessage(arg, count), {
       parse_mode: "MarkdownV2",
