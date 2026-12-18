@@ -5,6 +5,7 @@ import {
   displayUsdcMarkdownV2,
   escapeMarkdownV2,
 } from "../dist/notifications/amount-display.js";
+import { escapeMd } from "../dist/notifications/format.js";
 
 const UNIT = 10n ** 7n; // 1 USDC in 7-decimal units
 
@@ -84,18 +85,32 @@ test("displayUsdc: rejects invalid input", () => {
   assert.throws(() => displayUsdc(Number.NaN));
 });
 
-test("escapeMarkdownV2: escapes reserved characters", () => {
+test("escapeMarkdownV2: escapes reserved characters including backslashes via escapeMd", () => {
   assert.strictEqual(escapeMarkdownV2("12.345"), "12\\.345");
   assert.strictEqual(escapeMarkdownV2("1,000"), "1,000");
   assert.strictEqual(escapeMarkdownV2("-12.3"), "\\-12\\.3");
+  assert.strictEqual(escapeMarkdownV2("a\\b"), "a\\\\b");
+  assert.strictEqual(escapeMarkdownV2("\\-12.3"), "\\\\\\-12\\.3");
+  const allReserved = "_*[]()~`>#+-=|{}.!\\";
   assert.strictEqual(
-    escapeMarkdownV2("_*[]()~`>#+-=|{}.!"),
-    "\\_\\*\\[\\]\\(\\)\\~\\`\\>\\#\\+\\-\\=\\|\\{\\}\\.\\!",
+    escapeMarkdownV2(allReserved),
+    "\\_\\*\\[\\]\\(\\)\\~\\`\\>\\#\\+\\-\\=\\|\\{\\}\\.\\!\\\\",
   );
+  assert.strictEqual(escapeMarkdownV2(allReserved), escapeMd(allReserved));
 });
 
-test("displayUsdcMarkdownV2: combines formatting and escaping", () => {
+test("displayUsdcMarkdownV2: combines formatting and escaping via escapeMd", () => {
   assert.strictEqual(displayUsdcMarkdownV2("123450000", { maxDecimals: 7 }), "12\\.345");
   assert.strictEqual(displayUsdcMarkdownV2(1000n * UNIT), "1,000");
   assert.strictEqual(displayUsdcMarkdownV2("-123450000", { maxDecimals: 7 }), "\\-12\\.345");
+  assert.strictEqual(
+    displayUsdcMarkdownV2("-123450000", { maxDecimals: 7 }),
+    escapeMd(displayUsdc("-123450000", { maxDecimals: 7 })),
+  );
+});
+
+test("displayUsdcMarkdownV2: propagates invalid amount and option errors", () => {
+  assert.throws(() => displayUsdcMarkdownV2(""));
+  assert.throws(() => displayUsdcMarkdownV2("abc"));
+  assert.throws(() => displayUsdcMarkdownV2("0", { minDecimals: 3, maxDecimals: 2 }));
 });
