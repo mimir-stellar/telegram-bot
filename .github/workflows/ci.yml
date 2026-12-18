@@ -58,6 +58,9 @@ jobs:
 
       - run: npm ci
 
+      - name: Root config references
+        run: npm run root-configs:check
+
       # `npm ci` proves the lockfile installs; these prove it is the lockfile we
       # meant to commit: pinned to the registry, in sync with package.json, and
       # unchanged when npm regenerates it from itself.
