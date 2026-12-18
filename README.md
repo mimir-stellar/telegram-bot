@@ -1383,7 +1383,7 @@ src/
   dev/
     seedCursor.ts          credential-free local cursor seeder (npm run seed:cursor)
   stellar/
-    client.ts              Soroban RPC client + explorer links (tx + contract)
+    client.ts              Soroban RPC client + explorer links (tx, account incl. muxed M…, contract)
     events.ts              cursor-paginated getEvents (+ the standalone CLI)
     decode.ts              typed decoding of both contracts' events
     replay.ts              cursor-range replay engine + runReplayCli() (npm run replay)
