@@ -1040,10 +1040,40 @@ export function classifyCursorFsError(err: unknown): {
   return { kind: "io", errnoCode, diagnosticCode: "CURSOR_IO_ERROR" };
 }
 
+/**
+ * Stamp shared by quarantine copies of corrupt state files
+ * (`<stateFile>.corrupt.<stamp>`). Colons and dots are replaced with dashes so
+ * the stamp is safe on filesystems that reject them in file names.
+ */
+export function formatQuarantineStamp(at: Date = new Date()): string {
+  return at.toISOString().replace(/[:.]/g, "-");
+}
+
+/**
+ * Parse a quarantine stamp back to epoch milliseconds.
+ *
+ * Two shapes are accepted: the dashed ISO stamp produced by
+ * {@link formatQuarantineStamp} (`2026-11-19T00-00-00-000Z`) and the bare
+ * epoch-milliseconds stamp used by some state writers. Returns null when the
+ * stamp cannot be understood, so callers can fall back to file mtime.
+ */
+export function parseQuarantineStampMs(stamp: string): number | null {
+  if (/^\d{1,15}$/.test(stamp)) {
+    const epochMs = Number(stamp);
+    return Number.isFinite(epochMs) ? epochMs : null;
+  }
+  const isoMatch = /^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z$/.exec(stamp);
+  if (isoMatch) {
+    const iso = `${isoMatch[1]}T${isoMatch[2]}:${isoMatch[3]}:${isoMatch[4]}.${isoMatch[5]}Z`;
+    const parsed = Date.parse(iso);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
 /** Stable first-choice quarantine path next to the live cursor file. */
 export function cursorQuarantinePath(cursorFile: string, at: Date = new Date()): string {
-  const stamp = at.toISOString().replace(/[:.]/g, "-");
-  return `${cursorFile}.corrupt.${stamp}`;
+  return `${cursorFile}.corrupt.${formatQuarantineStamp(at)}`;
 }
 
 /**
