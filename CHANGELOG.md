@@ -178,6 +178,11 @@ All notable changes to this project are documented here.
   to support the new validated flags.
 - `SEND_SPACING_MS` in `poller.ts` (previously a module-level constant) is replaced by
   `config.interSendDelayMs` so the value is configurable without a code change.
+- `escapeMarkdownV2()` and `displayUsdcMarkdownV2()` in
+  `src/notifications/amount-display.ts` now delegate to the canonical `escapeMd()`
+  from `src/notifications/format.ts` instead of a duplicate regex. Backslashes are now
+  escaped too (`a\b` → `a\\b`); output for every valid USDC amount is unchanged.
+  Covered by `tests/amount-display.test.mjs`.
 
 ### Tests
 
