@@ -106,7 +106,13 @@ export interface SupportBundle {
   };
   health: SupportBundleHealth | null;
   status: SupportBundleStatus | null;
-  doctor: { ok: boolean; checks: Array<{ name: string; status: string; message: string }> } | null;
+  doctor:
+    | {
+        ok: boolean;
+        checks: Array<{ name: string; status: string; message: string }>;
+        quarantine: { count: number; totalBytes: number; newestTimestamp: string | null } | null;
+      }
+    | null;
   errors: Array<{ kind: string; message: string }>;
 }
 
@@ -230,6 +236,7 @@ function summarizeStatus(status: unknown): SupportBundleStatus | null {
 
 function summarizeDoctor(doctor: DoctorReport | null | undefined): SupportBundle["doctor"] {
   if (!doctor || !Array.isArray(doctor.checks)) return null;
+  const quarantine = doctor.quarantine ?? null;
   return {
     ok: doctor.ok === true,
     checks: doctor.checks.map((check) => ({
@@ -237,6 +244,15 @@ function summarizeDoctor(doctor: DoctorReport | null | undefined): SupportBundle
       status: safeString(check.status, "unknown"),
       message: boundText(redactText(safeString(check.message)), MAX_BUNDLE_ERROR_CHARS),
     })),
+    quarantine:
+      quarantine === null
+        ? null
+        : {
+            count: safeNumber(quarantine.count) ?? 0,
+            totalBytes: safeNumber(quarantine.totalBytes) ?? 0,
+            newestTimestamp:
+              typeof quarantine.newestTimestamp === "string" ? quarantine.newestTimestamp : null,
+          },
   };
 }
 
