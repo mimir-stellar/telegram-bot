@@ -90,7 +90,7 @@ export interface AnalyticsSummary {
   volume: {
     /** Bucket range, null when no event fell in a bucket. `endAt` is exclusive. */
     bounds: { startAt: number; endAt: number; bucketCount: number } | null;
-    totals: { challengeStake: string; squadDeposit: string };
+    totals: { challengeStake: string | null; squadDeposit: string | null };
     buckets: AnalyticsVolumeBucket[];
     completeness: {
       processedEvents: number;
@@ -179,7 +179,8 @@ export function buildAnalyticsSummary(
     usable.push(record as DecodedEvent);
   }
 
-  const volume = volumeSeries(usable, { bucket });
+  // The summary schema reports one combined time series, so all contracts share one identity.
+  const volume = volumeSeries(usable, { bucket, identity: () => "all" });
   const latency = resolutionLatency(usable);
 
   const buckets: AnalyticsVolumeBucket[] = volume.buckets.map((b) => ({

@@ -140,10 +140,24 @@ looks healthy but notifies nobody.
 | `npm run cursor -- backup` | Backs up the validated cursor file without contacting Stellar or Telegram |
 | `npm run cursor -- restore --from PATH` | Restores a validated backup while holding the poller lock; replacing an existing cursor requires `--force` |
 | `npm run cursor -- check --archive PATH` | Read-only: compares the cursor with a scan archive and reports identity mismatches, ledger gaps and contradictions; exits non-zero on errors |
+| `npm run cursor -- inspect` | Inspects the validated cursor file and prints its schema metadata and SHA-256 CAS digest without exposing cursor values |
+| `npm run cursor -- backup` | Backs up the validated cursor file without contacting Stellar or Telegram (supports `--if-match DIGEST`) |
+| `npm run cursor -- restore --from PATH` | Restores a validated backup while holding the poller lock and enforcing compare-and-swap checks (`--if-match DIGEST`, `--expected-source-digest DIGEST`); replacing an existing cursor requires `--force` |
+| `npm run cursor -- migrate` | Binds legacy cursor targets to the current network and contract fingerprints while holding the poller lock; resetting mismatched targets requires `--force` |
 
 `/start`, `/help`, and Telegram's command menu are generated from the same
 command metadata used to register handlers. Without `OPERATOR_TELEGRAM_USER_ID`,
 the help and menu omit `/audit`, `/pause`, and `/resume`; configured operator
+commands are labelled "Operator only". With an operator configured, the default
+menu stays public and the full menu is registered with a Telegram `chat` scope
+for that operator's private chat, so unrelated chats never see the privileged
+entries. Telegram caches menus per chat and may keep showing a stale one after a
+configuration change; that is only advertising. Every command is still checked
+by the central operator/allowlist gates on receipt, so a cached menu cannot
+grant access. Help uses static metadata, so it remains available when the poller
+or RPC is unhealthy. Adding a command requires a module in `src/commands/` plus
+its metadata; TypeScript checks that every registry entry has a handler. This
+changes no cursor files or deployment settings.
 commands are labelled "Operator only". Help uses static metadata, so it remains
 available when the poller or RPC is unhealthy. Adding a command requires a module
 in `src/commands/`, an import in `src/commands/index.ts`, metadata in `src/i18n.ts`
@@ -228,6 +242,8 @@ npm run cursor -- backup --out /safe-storage/cursor-before-deploy.json
 npm run cursor -- restore --from /safe-storage/cursor-before-deploy.json --force --ack-replay
 npm run cursor -- history
 npm run cursor -- check --archive ./data/archive
+npm run cursor -- migrate
+npm run cursor -- migrate --force
 ```
 
 Restore validates and normalizes the backup to the current version-1 cursor
@@ -283,6 +299,16 @@ error findings (warnings allowed), `1` means at least one error finding or an
 unreadable cursor/archive. The cursor file does not record a network, so
 network identity is out of scope; point the check at the archive captured for
 the same deployment.
+Each persisted cursor target is bound to a SHA-256 fingerprint of
+`STELLAR_NETWORK_PASSPHRASE` and its contract id (`MARKET_CONTRACT_ID` /
+`SQUAD_CONTRACT_ID`). On startup, the poller detects a changed network or
+contract fingerprint and cold-starts the mismatched target instead of silently
+reusing an incompatible cursor. Legacy cursor files without fingerprints are
+bound automatically on startup, or explicitly offline with `npm run cursor -- migrate`
+(pass `--force` to reset targets whose fingerprint already points to a different
+network or contract). When `MARKET_CONTRACT_ID` and `SQUAD_CONTRACT_ID` are set,
+`restore` also rejects backups with mismatched target fingerprints unless `--force`
+is passed.
 
 Keep backups on persistent storage separate from the deployment's writable
 cursor when possible. On Railway, a one-off command must use the same attached
@@ -731,6 +757,12 @@ change and must be deployed together with a recorded fixture and an operational
 note. The chain remains authoritative if the bot version cannot decode an event.
 
 RPC configuration is read-only: `STELLAR_RPC_URL` must point to a Soroban RPC
+endpoint, and `STELLAR_NETWORK_PASSPHRASE` controls network labeling for
+explorer links. The client sends no signing material and creates no wallet.
+Explorer path components are URL-encoded; custom `STELLAR_EXPLORER_BASE_URL`
+values are supported without changing cursor or decoder compatibility.
+Notifications only link `https:` URLs; any other explorer or app origin renders
+the `tx` label as inert text (see [docs/notification-links.md](docs/notification-links.md)).
 endpoint without embedded credentials (`user:pass@host` is rejected before
 startup, reporting only the affected configuration key), and
 `STELLAR_NETWORK_PASSPHRASE` controls network labeling for explorer links. The
@@ -991,6 +1023,19 @@ Two things it deliberately does not do:
 `DEAD_LETTER_FILE` disables the queue entirely, and the poller then behaves
 exactly as it did before the queue existed.
 
+Operators can inspect and manage parked entries offline (without contacting
+Stellar or Telegram) via the DLQ CLI:
+
+```bash
+npm run dlq -- list [--file PATH] [--json]
+npm run dlq -- show <id> [--file PATH] [--json]
+npm run dlq -- ack <id...> [--yes] [--file PATH] [--json]
+npm run dlq -- purge [--older-than <dur>] [--yes] [--file PATH] [--json]
+```
+
+`ack` accepts an explicit bounded list of up to 100 entry IDs (`DEAD_LETTER_MAX_ACK_IDS`),
+performs a dry run unless `--yes` is passed, atomically removes all matched entries in a
+single write-then-rename, and preserves unmatched entries untouched.
 ## Scheduled digests
 
 Set `DIGEST_SCHEDULE` to buffer notifiable events and deliver them as a grouped
@@ -1229,6 +1274,7 @@ Configuration (see `.env.example`):
 - `HEALTH_HOST` — bind address (default `127.0.0.1`; set to `0.0.0.0` for Docker)
 - `HEALTH_PORT` — TCP port (default `8787`; `0` disables)
 - `HEALTH_STALE_MS` — degraded if no successful poll within this window after the first success (default `90000`; `0` disables)
+- `HEALTH_AUTH_TOKEN` — optional bearer token for all health/metrics routes; an Authorization header over 4096 UTF-8 bytes (including `Bearer `) is rejected with the same empty `401` as any malformed value
 - `ATOM_FEED_ENABLED` — enable the read-only `GET /atom` feed (default `false`)
 - `ATOM_FEED_MAX_ENTRIES` — maximum decoded events retained for that feed (default `50`, minimum `1`)
 - `ATOM_FEED_SELF_URL` — optional public https URL used as the feed's self link (default unset)

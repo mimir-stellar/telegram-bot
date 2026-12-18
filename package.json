@@ -16,7 +16,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lockfile:check": "node scripts/check-lockfile.mjs",
     "lockfile:reproduce": "node scripts/check-lockfile.mjs --reproduce",
-    "test": "npm run build && node --test --test-timeout=120000 tests/*.test.mjs",
+    "test": "npm run build && node --test --test-timeout=120000 tests/*.test.mjs dist/notifications/format.test.js && node --import tsx --test --test-timeout=120000 test/*.test.ts test/notifications/*.test.ts",
     "test:mock": "npm run build && node --test --test-timeout=120000 tests/mock-*.test.mjs",
     "test:fast": "node --import ./scripts/tsx-dist-loader.mjs --test --test-timeout=120000 tests/*.test.mjs",
     "scan": "tsx src/stellar/events.ts",
@@ -60,8 +60,7 @@
   "dependencies": {
     "@stellar/stellar-sdk": "^17.4.0",
     "dotenv": "^18.0.10",
-    "grammy": "^1.46.0",
-    "node-fetch": "^3.3.2"
+    "grammy": "^1.46.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",

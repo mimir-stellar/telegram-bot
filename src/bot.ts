@@ -26,12 +26,14 @@ import {
   CALLBACK_PAUSE_CANCEL,
   CALLBACK_PAUSE_CONFIRM,
   chatAllowed,
+  commandArgumentAllowed,
   commandMenus,
   commandMetadata,
   isCommandForAnotherBot,
   isOperator,
   operatorAllowed,
   registeredCommands,
+  validateCommandCatalogue,
   type CommandDeps,
   type CommandModule,
 } from "./commands/index.js";
@@ -71,12 +73,15 @@ export {
   checkCommandArgumentLength,
   commandArgumentTooLongMessage,
   isChatAllowed,
+  isCommandForAnotherBot,
   isOperator,
   type CommandArgumentCheck,
 } from "./commands/runtime.js";
 export {
   aboutMessage,
   categoriesMessage,
+  eventsMessage,
+  eventsPage,
   helpMessage,
   contractsMessage,
   healthMessage,
@@ -379,11 +384,36 @@ export function createBot(deps: BotDeps): Bot {
   // It is deliberately not re-litigated here: `createBot` is also the entry
   // point for tests and embedders that never speak to Telegram, and a
   // placeholder token must not stop them building a bot.
-  const bot = new Bot(deps.config.botToken, clientOptions);
-
+  const bot = new Bot(
+    deps.config.botToken,
+    deps.botInfo !== undefined
+      ? { botInfo: deps.botInfo, ...clientOptions }
+      : clientOptions,
+  );
   registerCommandHandlers(bot, deps);
   registerCallbackHandlers(bot, deps);
   registerBroadcastHandlers(bot, deps);
+
+  // grammy rethrows handler errors by default, which would take the process
+  // with it. Keep Telegram/RPC error text bounded and redact known secrets.
+  bot.catch((err) => {
+    if (err.ctx?.callbackQuery) {
+      console.error(
+        formatCallbackErrorLog({
+          ctx: err.ctx,
+          action: "callback_query",
+          prefix: "[bot] handler error",
+          error: err.error,
+          secrets: [deps.config.botToken],
+        }),
+      );
+      return;
+    }
+    console.error(
+      `[bot] handler error on update ${err.ctx.update.update_id}: ` +
+        safeErrorMessage(err.error, [deps.config.botToken]),
+    );
+  });
 
   return bot;
 }
@@ -391,11 +421,43 @@ export function createBot(deps: BotDeps): Bot {
 // Notifier moved to src/notifications/notifier.ts — re-exported here so all
 // existing imports from "bot.js" keep resolving without modification.
 export {
+  classifyPermanentSendError,
   createNotifier,
+  createRoutePacer,
+  DEFAULT_MAX_RETRY_AFTER_MS,
+  isBotBlockedError,
+  isChatNotFoundError,
+  createSendLimiter,
+  DEFAULT_MAX_CONCURRENT_SENDS,
+  extractMessageId,
+  InvalidDeliveryResultError,
   isMarkdownParseError,
+  isForumTopicClosed,
+  notifierDiagnostics,
   notifierSkips,
+  parseBoundedRetryAfterMs,
+  type NotifierOptions,
+  type RetryAfterParseResult,
+  type RoutePacer,
+  type RoutePacerOptions,
+  PERMANENT_SEND_ERROR_CODES,
+  type PermanentSendErrorReason,
+  SendLimiterClosedError,
+  type Notifier,
+  type NotifierRetryOptions,
+  resetNotifierDiagnostics,
+  type ParseFallbackDiagnostic,
   type SendExtra,
+  type SendLimiter,
+  type SendLimiterOptions,
+  type SendLimiterShutdownMode,
+  type SendLimiterStats,
 } from "./notifications/notifier.js";
+export {
+  verifyRoutes,
+  type NotificationRoute,
+  type VerifyRoutesOptions,
+} from "./notifications/verify-routes.js";
 
 /**
  * Register Telegram's autocompletion menus.

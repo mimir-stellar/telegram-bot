@@ -191,12 +191,12 @@
           ],
           "properties": {
             "challengeStake": {
-              "type": "string",
-              "description": "Integer amount in base units of the contract token, as a decimal string (never a JSON number, so i128 values keep full precision)."
+              "type": ["string", "null"],
+              "description": "Integer amount in base units of the contract token, as a decimal string (never a JSON number, so i128 values keep full precision). null when no matching event was observed, so an empty period is not reported as a measured zero."
             },
             "squadDeposit": {
-              "type": "string",
-              "description": "Integer amount in base units of the contract token, as a decimal string (never a JSON number, so i128 values keep full precision)."
+              "type": ["string", "null"],
+              "description": "Integer amount in base units of the contract token, as a decimal string (never a JSON number, so i128 values keep full precision). null when no matching event was observed, so an empty period is not reported as a measured zero."
             }
           }
         },

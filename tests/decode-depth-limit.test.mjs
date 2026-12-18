@@ -102,7 +102,8 @@ test("nested maps are bounded too, without a stack overflow", () => {
 });
 
 test("overly deep topics are rejected before native conversion", () => {
-  const topic = [scvSymbol("claim_cancelled"), nestedVec(20), scvU64(7)];
+  // claim_cancelled carries two topics; a third would be rejected earlier by the topic-count check.
+  const topic = [scvSymbol("claim_cancelled"), nestedVec(20)];
   const decoded = decodeEvent("market", baseEvent(xdr.ScVal.scvMap([]), topic));
   assert.equal(decoded.payload.name, "unknown");
   assert.equal(decoded.payload.reason, DEPTH_LIMIT_REASON);

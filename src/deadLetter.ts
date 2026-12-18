@@ -68,6 +68,215 @@ export interface DeadLetterStats {
   expired: number;
 }
 
+export type DeadLetterReasonCode =
+  | "DLQ_RATE_LIMITED"
+  | "DLQ_AUTH_ERROR"
+  | "DLQ_BAD_REQUEST"
+  | "DLQ_TIMEOUT"
+  | "DLQ_NETWORK_ERROR"
+  | "DLQ_SERVER_ERROR"
+  | "DLQ_UNKNOWN";
+
+export interface DeadLetterIncidentEntry {
+  id: string;
+  enqueuedAt: string | null;
+  source: string;
+  ledger: number;
+  eventName: string;
+  attempts: number;
+  reasonCode: DeadLetterReasonCode;
+  textBytes: number;
+}
+
+export interface DeadLetterIncidentBundle {
+  schemaVersion: 1;
+  exportedAt: string;
+  queue: {
+    depth: number;
+    maxEntries: number;
+    maxAttempts: number;
+    bySource: Record<string, number>;
+    byReasonCode: Record<string, number>;
+    oldestEnqueuedAt: string | null;
+    newestEnqueuedAt: string | null;
+  };
+  entries: DeadLetterIncidentEntry[];
+}
+
+/** Map a persisted error string to a stable, destination-safe reason code. */
+export function classifyReasonCode(
+  lastError: string | null | undefined,
+): DeadLetterReasonCode {
+  if (!lastError || lastError.trim().length === 0) return "DLQ_UNKNOWN";
+  const lower = lastError.toLowerCase();
+  if (/\b429\b|too many requests|retry after|rate[- ]limit/.test(lower)) {
+    return "DLQ_RATE_LIMITED";
+  }
+  if (/\b40[13]\b|unauthorized|forbidden|blocked|kicked/.test(lower)) {
+    return "DLQ_AUTH_ERROR";
+  }
+  if (/\b40[04]\b|bad request|chat not found|can't parse|markdown|entity/.test(lower)) {
+    return "DLQ_BAD_REQUEST";
+  }
+  if (/timed? ?out|etimedout|esockettimedout|aborterror|\b408\b/.test(lower)) {
+    return "DLQ_TIMEOUT";
+  }
+  if (/econnrefused|econnreset|enotfound|ehostunreach|eai_again|fetch failed|network|socket/.test(lower)) {
+    return "DLQ_NETWORK_ERROR";
+  }
+  if (/\b50[0234]\b|internal server error|bad gateway|service unavailable/.test(lower)) {
+    return "DLQ_SERVER_ERROR";
+  }
+  return "DLQ_UNKNOWN";
+}
+
+/**
+ * Build a redacted incident bundle containing queue metadata and stable reason
+ * codes while omitting message bodies, bot credentials, and destination ids.
+ */
+export function buildIncidentBundle(
+  entries: readonly DeadLetterEntry[],
+  options: { maxEntries: number; maxAttempts: number; now?: () => number },
+): DeadLetterIncidentBundle {
+  const now = options.now ?? Date.now;
+  const bySource: Record<string, number> = {};
+  const byReasonCode: Record<string, number> = {};
+  let oldestEnqueuedAt: string | null = null;
+  let newestEnqueuedAt: string | null = null;
+
+  const incidentEntries: DeadLetterIncidentEntry[] = entries.map((entry) => {
+    const source = entry.source || "unknown";
+    bySource[source] = (bySource[source] ?? 0) + 1;
+
+    const reasonCode = classifyReasonCode(entry.lastError);
+    byReasonCode[reasonCode] = (byReasonCode[reasonCode] ?? 0) + 1;
+
+    if (typeof entry.enqueuedAt === "string" && entry.enqueuedAt.length > 0) {
+      if (oldestEnqueuedAt === null || entry.enqueuedAt < oldestEnqueuedAt) {
+        oldestEnqueuedAt = entry.enqueuedAt;
+      }
+      if (newestEnqueuedAt === null || entry.enqueuedAt > newestEnqueuedAt) {
+        newestEnqueuedAt = entry.enqueuedAt;
+      }
+    }
+
+    return {
+      id: entry.id,
+      enqueuedAt: entry.enqueuedAt,
+      source,
+      ledger: entry.ledger,
+      eventName: entry.eventName,
+      attempts: entry.attempts,
+      reasonCode,
+      textBytes: Buffer.byteLength(entry.text, "utf8"),
+    };
+  });
+
+  return {
+    schemaVersion: 1,
+    exportedAt: new Date(now()).toISOString(),
+    queue: {
+      depth: entries.length,
+      maxEntries: options.maxEntries,
+      maxAttempts: options.maxAttempts,
+      bySource,
+      byReasonCode,
+      oldestEnqueuedAt,
+      newestEnqueuedAt,
+    },
+    entries: incidentEntries,
+  };
+}
+export type DeadLetterReasonCategory =
+  | "rate_limited"
+  | "auth_error"
+  | "bad_request"
+  | "timeout"
+  | "network"
+  | "server_error"
+  | "unknown";
+
+export interface DeadLetterStatusSummary {
+  depth: number;
+  bySource: Record<string, number>;
+  byReason: Record<string, number>;
+  oldestEnqueuedAt: string | null;
+  newestEnqueuedAt: string | null;
+  maxAttemptsSeen: number;
+}
+
+/**
+ * Map a persisted error string to a stable, destination-safe reason category
+ * so operator status never leaks raw error payloads or chat identifiers.
+ */
+export function classifyDeadLetterReason(
+  lastError: string | null | undefined,
+): DeadLetterReasonCategory {
+  if (!lastError || lastError.trim().length === 0) return "unknown";
+  const lower = lastError.toLowerCase();
+  if (/\b429\b|too many requests|retry after|rate[- ]limit/.test(lower)) {
+    return "rate_limited";
+  }
+  if (/\b40[13]\b|unauthorized|forbidden|blocked|kicked/.test(lower)) {
+    return "auth_error";
+  }
+  if (/\b40[04]\b|bad request|chat not found|can't parse|markdown|entity/.test(lower)) {
+    return "bad_request";
+  }
+  if (/timed? ?out|etimedout|esockettimedout|aborterror|\b408\b/.test(lower)) {
+    return "timeout";
+  }
+  if (/econnrefused|econnreset|enotfound|ehostunreach|eai_again|fetch failed|network|socket/.test(lower)) {
+    return "network";
+  }
+  if (/\b50[0234]\b|internal server error|bad gateway|service unavailable/.test(lower)) {
+    return "server_error";
+  }
+  return "unknown";
+}
+
+/**
+ * Build a destination-safe summary of dead-letter entries containing counts
+ * and reason categories only (never raw message text or destination ids).
+ */
+export function summarizeDeadLetters(
+  entries: readonly DeadLetterEntry[],
+): DeadLetterStatusSummary {
+  const bySource: Record<string, number> = {};
+  const byReason: Record<string, number> = {};
+  let oldestEnqueuedAt: string | null = null;
+  let newestEnqueuedAt: string | null = null;
+  let maxAttemptsSeen = 0;
+
+  for (const entry of entries) {
+    const source = entry.source || "unknown";
+    bySource[source] = (bySource[source] ?? 0) + 1;
+
+    const reason = classifyDeadLetterReason(entry.lastError);
+    byReason[reason] = (byReason[reason] ?? 0) + 1;
+
+    if (entry.attempts > maxAttemptsSeen) {
+      maxAttemptsSeen = entry.attempts;
+    }
+    if (typeof entry.enqueuedAt === "string" && entry.enqueuedAt.length > 0) {
+      if (oldestEnqueuedAt === null || entry.enqueuedAt < oldestEnqueuedAt) {
+        oldestEnqueuedAt = entry.enqueuedAt;
+      }
+      if (newestEnqueuedAt === null || entry.enqueuedAt > newestEnqueuedAt) {
+        newestEnqueuedAt = entry.enqueuedAt;
+      }
+    }
+  }
+
+  return {
+    depth: entries.length,
+    bySource,
+    byReason,
+    oldestEnqueuedAt,
+    newestEnqueuedAt,
+    maxAttemptsSeen,
+  };
+}
 export interface DeadLetterAckResult {
   acknowledged: DeadLetterEntry[];
   acknowledgedIds: string[];
@@ -170,6 +379,106 @@ export function findDuplicateEntryIds(
 export const DEAD_LETTER_MAX_ENTRIES = 100;
 export const DEAD_LETTER_MAX_ATTEMPTS = 10;
 export const DEAD_LETTER_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1_000;
+export const DEAD_LETTER_CHECKPOINT_VERSION = 1;
+export const DEAD_LETTER_CHECKPOINT_MAX_IDS = 500;
+
+export interface DeadLetterRecoveryCheckpoint {
+  version: 1;
+  updatedAt: string;
+  acknowledgedIds: string[];
+  source?: string;
+  completed: boolean;
+}
+
+export interface RecoverSelectionOptions {
+  checkpointFile?: string;
+  source?: string;
+  budget?: number;
+  maxAcknowledgedIds?: number;
+  resetCheckpoint?: boolean;
+  signal?: AbortSignal;
+}
+
+export interface RecoverSelectionResult {
+  sent: number;
+  skippedAcknowledged: number;
+  remaining: number;
+  interrupted: boolean;
+  completed: boolean;
+  acknowledgedCount: number;
+}
+
+function boundAcknowledgedIds(ids: readonly string[], maxIds: number): string[] {
+  const cap = Math.max(1, maxIds);
+  const deduped: string[] = [];
+  const seen = new Set<string>();
+  for (const id of ids) {
+    if (typeof id === "string" && id.length > 0 && !seen.has(id)) {
+      seen.add(id);
+      deduped.push(id);
+    }
+  }
+  if (deduped.length <= cap) return deduped;
+  return deduped.slice(deduped.length - cap);
+}
+
+/**
+ * Load a persisted dead-letter recovery checkpoint, returning `null` if absent
+ * or malformed. Enforces the bounded ID ceiling on load.
+ */
+export async function loadRecoveryCheckpoint(
+  checkpointFile: string,
+  maxIds: number = DEAD_LETTER_CHECKPOINT_MAX_IDS,
+): Promise<DeadLetterRecoveryCheckpoint | null> {
+  let raw: string;
+  try {
+    raw = await readFile(checkpointFile, "utf8");
+  } catch {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(raw) as Partial<DeadLetterRecoveryCheckpoint>;
+    if (parsed.version !== DEAD_LETTER_CHECKPOINT_VERSION || !Array.isArray(parsed.acknowledgedIds)) {
+      return null;
+    }
+    return {
+      version: 1,
+      updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : new Date().toISOString(),
+      acknowledgedIds: boundAcknowledgedIds(parsed.acknowledgedIds, maxIds),
+      ...(typeof parsed.source === "string" && parsed.source.length > 0
+        ? { source: parsed.source }
+        : {}),
+      completed: parsed.completed === true,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Atomically persist a bounded dead-letter recovery checkpoint. */
+export async function saveRecoveryCheckpoint(
+  checkpointFile: string,
+  checkpoint: DeadLetterRecoveryCheckpoint,
+  maxIds: number = DEAD_LETTER_CHECKPOINT_MAX_IDS,
+): Promise<void> {
+  const bounded: DeadLetterRecoveryCheckpoint = {
+    version: 1,
+    updatedAt: checkpoint.updatedAt,
+    acknowledgedIds: boundAcknowledgedIds(checkpoint.acknowledgedIds, maxIds),
+    ...(checkpoint.source ? { source: checkpoint.source } : {}),
+    completed: checkpoint.completed,
+  };
+  await mkdir(path.dirname(checkpointFile), { recursive: true });
+  const tmp = `${checkpointFile}.tmp`;
+  await writeFile(tmp, `${JSON.stringify(bounded, null, 2)}\n`, "utf8");
+  await rename(tmp, checkpointFile);
+}
+
+/** Remove a dead-letter recovery checkpoint file if present. */
+export async function clearRecoveryCheckpoint(checkpointFile: string): Promise<void> {
+  await unlink(checkpointFile).catch(() => undefined);
+}
 
 export class DeadLetterMalformedError extends Error {
   constructor(message: string, options?: { cause?: unknown }) {
@@ -197,6 +506,7 @@ export interface DeadLetterLoadOptions {
   /** Suppress informational `loaded ...` stdout logging (keeps CLI stdout machine-readable). */
   quiet?: boolean;
 }
+export const DEAD_LETTER_MAX_ACK_IDS = 100;
 
 const ERROR_TRUNCATE = 200;
 /** Telegram's own message ceiling (4,096) minus room for the queue's own text. */
@@ -315,8 +625,39 @@ export function createDeadLetterQueue(options: DeadLetterQueueOptions) {
     stats.depth = entries.length;
   }
 
-  async function load(): Promise<void> {
+  /**
+   * Evict entries older than `maxAgeMs` and increment `stats.expired`.
+   * Returns the number of entries evicted.
+   */
+  function pruneExpired(): number {
+    if (maxAgeMs === null || entries.length === 0) return 0;
+    const cutoff = now() - maxAgeMs;
+    const kept: DeadLetterEntry[] = [];
+    let evicted = 0;
+    for (const entry of entries) {
+      const enqueuedMs = parseEntryTimestampMs(entry.enqueuedAt);
+      if (enqueuedMs !== null && enqueuedMs < cutoff) {
+        evicted += 1;
+        stats.expired += 1;
+        console.warn(
+          `[dead-letter] expired ${entry.source} ${entry.eventName} @ ledger ${entry.ledger} ` +
+            `(enqueuedAt=${entry.enqueuedAt})`,
+        );
+      } else {
+        kept.push(entry);
+      }
+    }
+    if (evicted > 0) {
+      entries = kept;
+      syncDepth();
+    }
+    return evicted;
+  }
+
+  async function load(loadOptions: DeadLetterLoadOptions = {}): Promise<void> {
     sourcePreserved = false;
+    const strict = loadOptions.strict === true || options.strict === true;
+    const quiet = loadOptions.quiet === true;
     if (filePath === null) {
       entries = [];
       syncDepth();
@@ -360,34 +701,66 @@ export function createDeadLetterQueue(options: DeadLetterQueueOptions) {
         );
         entries = [];
       } else {
-        const candidateEntries = parsed.entries
-          .filter(
-            (e) =>
-              e &&
-              typeof e.id === "string" &&
-              typeof e.text === "string" &&
-              typeof e.ledger === "number",
-          )
+        const rawEntries = (parsed as DeadLetterFile).entries;
+        const validEntry = (e: unknown): e is DeadLetterEntry =>
+          Boolean(
+            e &&
+              typeof e === "object" &&
+              !Array.isArray(e) &&
+              typeof (e as DeadLetterEntry).id === "string" &&
+              typeof (e as DeadLetterEntry).text === "string" &&
+              typeof (e as DeadLetterEntry).ledger === "number",
+          );
+        if (strict && rawEntries.some((e) => !validEntry(e))) {
+          throw new DeadLetterMalformedError(
+            `malformed dead-letter entry in ${filePath}: expected id, text, and ledger`,
+          );
+        }
+        const candidateEntries = rawEntries
+          .filter(validEntry)
           .map((e) => {
             const correlationId = validCorrelationId(e.correlationId);
             return {
-              id: e.id,
-              enqueuedAt:
-                typeof e.enqueuedAt === "string" ? e.enqueuedAt : new Date(now()).toISOString(),
-              source: typeof e.source === "string"
-                ? truncateLabel(e.source, SOURCE_TRUNCATE)
-                : "unknown",
-              ledger: e.ledger,
-              eventName: typeof e.eventName === "string"
-                ? truncateLabel(e.eventName, EVENT_NAME_TRUNCATE)
-                : "unknown",
-              ...(correlationId ? { correlationId } : {}),
-              text: truncate(e.text, TEXT_TRUNCATE),
-              attempts: typeof e.attempts === "number" && e.attempts >= 0 ? e.attempts : 0,
-              lastError: typeof e.lastError === "string" ? safeError(e.lastError) : null,
+            id: e.id,
+            enqueuedAt:
+              parseEntryTimestampMs(e.enqueuedAt) !== null ? (e.enqueuedAt as string) : null,
+            source: typeof e.source === "string"
+              ? truncateLabel(e.source, SOURCE_TRUNCATE)
+              : "unknown",
+            ledger: e.ledger,
+            eventName: typeof e.eventName === "string"
+              ? truncateLabel(e.eventName, EVENT_NAME_TRUNCATE)
+              : "unknown",
+            ...(correlationId ? { correlationId } : {}),
+            text: truncate(e.text, TEXT_TRUNCATE),
+            attempts: typeof e.attempts === "number" && e.attempts >= 0 ? e.attempts : 0,
+            lastError: typeof e.lastError === "string" ? safeError(e.lastError) : null,
+            ...(typeof e.networkPassphrase === "string" && e.networkPassphrase.trim() !== ""
+              ? { networkPassphrase: e.networkPassphrase }
+              : {}),
             };
           });
-        // Bound on load too: the file may have been edited by hand.
+
+        // Reject conflicting duplicate IDs before trimming to maxEntries so an
+        // older duplicate is never silently discarded, and preserve the source
+        // file for inspection rather than overwriting it.
+        const duplicateIds = findDuplicateEntryIds(candidateEntries);
+        if (duplicateIds.length > 0) {
+          entries = [];
+          sourcePreserved = true;
+          syncDepth();
+          const err = new DeadLetterDuplicateIdError(filePath, duplicateIds);
+          if (strict) {
+            throw err;
+          }
+          console.warn(`[dead-letter] ${safeError(err)}; starting empty`);
+          return;
+        }
+
+        entries = candidateEntries;
+        // Bound by age first so expired entries do not count against capacity,
+        // then bound by entry count (the file may have been edited by hand).
+        pruneExpired();
         while (entries.length > options.maxEntries) {
           entries.shift();
           stats.dropped += 1;
@@ -396,6 +769,13 @@ export function createDeadLetterQueue(options: DeadLetterQueueOptions) {
     } catch (err) {
       if (err instanceof DeadLetterDuplicateIdError) {
         throw err;
+      }
+      if (strict) {
+        if (err instanceof DeadLetterMalformedError) throw err;
+        throw new DeadLetterMalformedError(
+          `malformed dead-letter file at ${filePath}: ${safeError(err)}`,
+          { cause: err },
+        );
       }
       console.warn(
         `[dead-letter] unreadable queue at ${filePath}, starting empty: ${safeError(err)}`,
@@ -537,7 +917,11 @@ export function createDeadLetterQueue(options: DeadLetterQueueOptions) {
     send: (text: string, entry: DeadLetterEntry) => Promise<void>,
     budget: number,
   ): Promise<{ sent: number; remaining: number; rejectedNetworkMismatch: number }> {
+    const expiredCount = pruneExpired();
     if (budget <= 0 || entries.length === 0) {
+      if (expiredCount > 0) {
+        await persist();
+      }
       return { sent: 0, remaining: entries.length, rejectedNetworkMismatch: 0 };
     }
 
@@ -635,6 +1019,178 @@ export function createDeadLetterQueue(options: DeadLetterQueueOptions) {
   }
 
   /**
+   * Interruptible, resumable recovery over a filtered selection of entries.
+   * Persists a bounded checkpoint of acknowledged IDs so a resumed run skips
+   * entries that were already acknowledged before interruption.
+   */
+  async function recoverSelection(
+    send: (text: string, entry: DeadLetterEntry) => Promise<void>,
+    recoverOptions: RecoverSelectionOptions = {},
+  ): Promise<RecoverSelectionResult> {
+    const maxAckIds = recoverOptions.maxAcknowledgedIds ?? DEAD_LETTER_CHECKPOINT_MAX_IDS;
+    const checkpointFile = recoverOptions.checkpointFile;
+
+    if (checkpointFile && recoverOptions.resetCheckpoint) {
+      await clearRecoveryCheckpoint(checkpointFile);
+    }
+
+    const existingCheckpoint = checkpointFile
+      ? await loadRecoveryCheckpoint(checkpointFile, maxAckIds)
+      : null;
+    const acknowledgedIds = existingCheckpoint ? [...existingCheckpoint.acknowledgedIds] : [];
+    const acknowledgedSet = new Set(acknowledgedIds);
+
+    const budget = recoverOptions.budget ?? entries.length;
+    let sent = 0;
+    let skippedAcknowledged = 0;
+    let interrupted = false;
+    const kept: DeadLetterEntry[] = [];
+
+    for (let index = 0; index < entries.length; index += 1) {
+      const entry = entries[index]!;
+      if (acknowledgedSet.has(entry.id)) {
+        skippedAcknowledged += 1;
+        continue;
+      }
+      if (recoverOptions.source && entry.source !== recoverOptions.source) {
+        kept.push(entry);
+        continue;
+      }
+      if (recoverOptions.signal?.aborted || sent >= budget) {
+        interrupted = true;
+        kept.push(...entries.slice(index));
+        break;
+      }
+
+      try {
+        await send(entry.text, entry);
+        sent += 1;
+        stats.replayed += 1;
+        if (!acknowledgedSet.has(entry.id)) {
+          acknowledgedSet.add(entry.id);
+          acknowledgedIds.push(entry.id);
+        }
+        if (checkpointFile) {
+          await saveRecoveryCheckpoint(
+            checkpointFile,
+            {
+              version: 1,
+              updatedAt: new Date(now()).toISOString(),
+              acknowledgedIds,
+              source: recoverOptions.source,
+              completed: false,
+            },
+            maxAckIds,
+          );
+        }
+      } catch (err) {
+        entry.attempts += 1;
+        entry.lastError = safeError(err);
+        if (entry.attempts >= options.maxAttempts) {
+          stats.dropped += 1;
+        } else {
+          kept.push(entry);
+        }
+      }
+    }
+
+    entries = kept;
+    syncDepth();
+    await persist();
+
+    const remainingSelected = entries.filter(
+      (e) =>
+        !acknowledgedSet.has(e.id) &&
+        (!recoverOptions.source || e.source === recoverOptions.source),
+    ).length;
+    const completed = !interrupted && remainingSelected === 0;
+
+    if (checkpointFile) {
+      await saveRecoveryCheckpoint(
+        checkpointFile,
+        {
+          version: 1,
+          updatedAt: new Date(now()).toISOString(),
+          acknowledgedIds,
+          source: recoverOptions.source,
+          completed,
+        },
+        maxAckIds,
+      );
+    }
+
+    return {
+      sent,
+      skippedAcknowledged,
+      remaining: entries.length,
+      interrupted,
+      completed,
+      acknowledgedCount: boundAcknowledgedIds(acknowledgedIds, maxAckIds).length,
+    };
+  }
+
+  /**
+   * Atomically acknowledge (remove) an explicit, bounded list of inspected
+   * dead-letter entry IDs. Unmatched IDs are reported and all non-matching
+   * queued entries are preserved untouched in their original order.
+   */
+  async function acknowledge(ids: readonly string[]): Promise<DeadLetterAckResult> {
+    if (!Array.isArray(ids) || ids.length === 0) {
+      throw new RangeError("acknowledge requires at least one entry id");
+    }
+    if (ids.length > DEAD_LETTER_MAX_ACK_IDS) {
+      throw new RangeError(
+        `acknowledge accepts at most ${DEAD_LETTER_MAX_ACK_IDS} entry ids (received ${ids.length})`,
+      );
+    }
+
+    const normalizedIds: string[] = [];
+    const requestedSet = new Set<string>();
+    for (const rawId of ids) {
+      if (typeof rawId !== "string" || rawId.trim() === "") {
+        throw new RangeError("acknowledge entry ids must be non-empty strings");
+      }
+      const id = rawId.trim();
+      if (!requestedSet.has(id)) {
+        requestedSet.add(id);
+        normalizedIds.push(id);
+      }
+    }
+
+    const acknowledged: DeadLetterEntry[] = [];
+    const kept: DeadLetterEntry[] = [];
+    const matchedSet = new Set<string>();
+
+    for (const entry of entries) {
+      if (requestedSet.has(entry.id)) {
+        acknowledged.push(entry);
+        matchedSet.add(entry.id);
+      } else {
+        kept.push(entry);
+      }
+    }
+
+    const unmatchedIds = normalizedIds.filter((id) => !matchedSet.has(id));
+
+    if (acknowledged.length > 0) {
+      entries = kept;
+      syncDepth();
+      await persist();
+      console.log(
+        `[dead-letter] acknowledged ${acknowledged.length} entry(s) ` +
+          `(${unmatchedIds.length} unmatched, ${entries.length} remaining)`,
+      );
+    }
+
+    return {
+      acknowledged: acknowledged.map((e) => ({ ...e })),
+      acknowledgedIds: acknowledged.map((e) => e.id),
+      unmatchedIds,
+      remaining: entries.length,
+    };
+  }
+
+  /**
    * Content-free capacity snapshot. A queue is considered disabled when it has
    * no capacity (`maxEntries` below 1) — the same condition under which
    * `enqueue` would otherwise evict on every insert. Disabled reports
@@ -654,9 +1210,18 @@ export function createDeadLetterQueue(options: DeadLetterQueueOptions) {
     load,
     enqueue,
     flush,
+    recoverSelection,
+    acknowledge,
     capacity,
     stats(): DeadLetterStats {
       return { ...stats, depth: entries.length };
+    },
+    incidentBundle(): DeadLetterIncidentBundle {
+      return buildIncidentBundle(entries, {
+        maxEntries: options.maxEntries,
+        maxAttempts: options.maxAttempts,
+        now,
+      });
     },
     summary(): DeadLetterStatusSummary {
       return summarizeDeadLetters(entries);

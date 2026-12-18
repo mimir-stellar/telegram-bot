@@ -71,6 +71,7 @@ import {
 } from "./stellar/metrics.js";
 import type { SendExtra } from "./bot.js";
 import { createCategoryCounter } from "./commands/categories.js";
+import { isForumTopicClosed } from "./notifications/notifier.js";
 import { appendAuditFile, auditEntry, createAuditLog, type AuditLog } from "./audit.js";
 import { DEFAULT_SHUTDOWN_TIMEOUT_MS, type BotConfig } from "./config.js";
 import { EventDedupWindow } from "./dedup.js";
@@ -87,6 +88,7 @@ import {
   type OrphanedJournalEntry,
   type SendJournal,
 } from "./notifications/send-journal.js";
+import { resolveRouteChatId } from "./notifications/notifier.js";
 import { InvalidDeliveryResultError } from "./notifications/notifier.js";
 import {
   acquireInstanceLock,
@@ -101,6 +103,16 @@ import {
   formatPlainTextEvent,
   safeErrorMessage,
 } from "./notifications/format.js";
+import {
+  createDigestCheckpoint,
+  DEFAULT_DIGEST_MAX_PENDING,
+  type DigestCheckpoint,
+} from "./notifications/digest-checkpoint.js";
+import {
+  createScheduler,
+  type Scheduler,
+  type SchedulerClock,
+} from "./notifications/schedule.js";
 import { notificationCorrelationId } from "./notifications/correlation.js";
 import { formatSuppressedRepeats, LogSampler } from "./log-sampler.js";
 import { Logger } from "./logger.js";
@@ -113,6 +125,7 @@ import {
   DEFAULT_CIRCUIT_FAILURE_THRESHOLD,
   RpcCircuitBreaker,
   type CircuitBreakerState,
+  parseRetryAfterHeaderMs,
 } from "./stellar/rpc-guard.js";
 import { LedgerCache } from "./stellar/ledger-cache.js";
 import {
@@ -369,14 +382,13 @@ export interface PollerStatus {
   /** In-memory cursor state is newer than the persisted file. */
   pendingFlush: boolean;
   lastFlushAt: number | null;
-  /** Repetitive error lines withheld by the sampler since start. They are
+  /**
+   * Repetitive error lines withheld by the sampler since start. They are
    * summarized in the log rather than dropped; surfaced here for `/status`.
    */
   suppressedLogs: number;
   /** Active recovery generation of cursor persistence. */
   recoveryGeneration?: number;
-  /** Flags for unsupported contract version combinations detected before start. */
-  unsupportedVersions?: Array<{ source: string; version: string; fallback: string; reason: string }>;
   /** Dead-letter queue counters (see src/deadLetter.ts). */
   deadLetter: DeadLetterStats;
   /** Fixed-provider, fixed-bucket RPC latency snapshot for `/metrics`. */
@@ -393,6 +405,13 @@ export interface PollerStatus {
   targets: TargetState[];
   /** Bounded category counts derived from observed claim_created events. */
   categories?: Record<string, number>;
+  /** Unsupported contract version combinations detected on configured targets. */
+  unsupportedVersions?: Array<{
+    source: string;
+    version: string;
+    fallback: string;
+    reason?: string;
+  }>;
   /** SHA-256 digest of the SBOM generated for this deployment image. */
   sbomDigest: string | null;
   /** RPC circuit breaker state */
@@ -449,6 +468,8 @@ export interface CursorFile {
    * it, so the on-disk format stays version 1 either way.
    */
   chainClockAt?: number | null;
+  /** Optional network identifier for backup ownership validation. */
+  network?: string;
   /**
    * Monotonically non-decreasing generation counter representing the recovery
    * epoch of this cursor. Older backups carry a strictly lower generation than
@@ -895,7 +916,13 @@ export function extractRetryAfterMs(
   let rawRetryAfter: unknown = null;
 
   if (typeof e.parameters?.retry_after === "number") {
-    rawRetryAfter = e.parameters.retry_after;
+    // Telegram flood control: an explicit retry_after above the ceiling is
+    // rejected as extreme rather than honoured (HTTP Retry-After headers below
+    // are still clamped to the ceiling).
+    const seconds = e.parameters.retry_after;
+    if (!Number.isFinite(seconds) || seconds <= 0) return null;
+    const ms = Math.ceil(seconds * 1000);
+    return ms <= maxBackoffMs ? ms : null;
   } else {
     const headers = e.response?.headers || e.headers;
     if (headers) {
@@ -1440,6 +1467,10 @@ function normalizeTargetEntry(value: unknown, label: string): CursorTargetEntry 
   // only when the file had them.
   const recent = value.recentEventIds;
   const rewindFromLedger = parseRewindFromLedger(value.rewindFromLedger);
+  const contractId =
+    typeof value.contractId === "string" && value.contractId.trim().length > 0
+      ? value.contractId.trim()
+      : undefined;
   let fingerprint: string | undefined;
   if (value.fingerprint !== undefined) {
     if (typeof value.fingerprint !== "string" || value.fingerprint.length === 0) {
@@ -1526,6 +1557,9 @@ export function parseAndMigrateCursorFile(
     if (parsed.recoveryHistory !== undefined) {
       const recoveryHistory = parseRecoveryHistory(parsed.recoveryHistory);
       if (recoveryHistory.length > 0) file.recoveryHistory = recoveryHistory;
+    }
+    if (typeof parsed.network === "string" && parsed.network.trim().length > 0) {
+      file.network = parsed.network.trim();
     }
     return {
       file,
@@ -2408,7 +2442,7 @@ export function createPoller(deps: PollerDeps) {
     lastCycleEmptyPages: 0,
     lastCyclePages: 0,
     notificationsDropped: 0,
-    deadLetter: { depth: 0, enqueued: 0, replayed: 0, dropped: 0 },
+    deadLetter: { depth: 0, enqueued: 0, replayed: 0, dropped: 0, expired: 0 },
     rpcLatency: rpcLatency.snapshot(),
     eventsDeduplicated: 0,
     cursorRewinds: 0,
@@ -2428,6 +2462,7 @@ export function createPoller(deps: PollerDeps) {
       fallback: f.fallbackVersion,
       reason: f.reason,
     })),
+    cursorLoadError: null,
     targets: [],
     sbomDigest: null,
     circuitBreaker: {
@@ -2679,6 +2714,7 @@ export function createPoller(deps: PollerDeps) {
       const result = parseAndMigrateCursorFile(raw, { now: () => new Date(now()) });
       status.cursorLoadError = null;
       const parsed = result.file;
+      let fingerprintMigrated = false;
       const loadedGeneration = parsed.recoveryGeneration ?? 0;
       currentRecoveryGeneration = Math.max(1, loadedGeneration);
       status.recoveryGeneration = currentRecoveryGeneration;
@@ -3082,6 +3118,7 @@ export function createPoller(deps: PollerDeps) {
   async function notify(
     events: DecodedEvent[],
     cycleCorrelationId: string,
+    ingested: NotificationIngestionMark = notificationAge.markIngested(now()),
   ): Promise<NotificationResult> {
     let sentThisCycle = 0;
     let failed = 0;
@@ -3172,9 +3209,16 @@ export function createPoller(deps: PollerDeps) {
             source: event.source,
             correlationId,
           };
+          const eventCategory =
+            "category" in event.payload &&
+            typeof event.payload.category === "string" &&
+            event.payload.category.trim() !== ""
+              ? event.payload.category
+              : undefined;
           extra = {
             eventName: event.payload.name,
             eventRef,
+            ...(eventCategory ? { category: eventCategory } : {}),
             ...(reply_markup ? { reply_markup } : {}),
             ...(plainText !== null ? { plainText } : {}),
           };
@@ -3347,6 +3391,24 @@ export function createPoller(deps: PollerDeps) {
         // All retries exhausted. The event still counts as failed and the cursor
         // still advances — but the message is parked instead of dropped, so a
         // transient Telegram outage costs a delay rather than the notification.
+        // An invalid delivery result is an unknown outcome, not a confirmed rejection:
+        // it keeps the intent recoverable (with a diagnostic) instead of settling it.
+        if (sendJournal && !(err instanceof InvalidDeliveryResultError)) {
+          try {
+            await sendJournal.recordError({
+              id: event.eventId,
+              source: event.source,
+              ledger: event.ledger,
+              eventName: event.payload.name,
+              error: err,
+              secrets: config.botToken ? [config.botToken] : [],
+            });
+          } catch (journalErr) {
+            console.error(
+              `[poller] send journal error record failed for ${event.eventId}: ${safeErrorMessage(journalErr)}`,
+            );
+          }
+        }
         if (sendJournal && err instanceof InvalidDeliveryResultError) {
           try {
             await sendJournal.recordInvalidResult(
@@ -3371,6 +3433,7 @@ export function createPoller(deps: PollerDeps) {
           (event.source === "market" ? config.marketChatId : config.squadChatId) ||
           config.chatId ||
           config.chatIds?.[0];
+        const permanentReason = classifyPermanentSendError(err);
         Logger.error(
           "poller",
           `[poller] send failed for ${event.payload.name} at ledger ${event.ledger}` +

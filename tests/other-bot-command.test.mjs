@@ -182,3 +182,43 @@ test("createBot: handles /about@test_bot and /about, ignores /about@other_bot an
   await bot.handleUpdate(makeCommandUpdate({ text: "/about", updateId: 4 }));
   assert.equal(sent.length, 2);
 });
+
+test("createBot: commands addressed to another bot consume no rate-limit state", async () => {
+  const sent = [];
+  const bot = createBot({
+    config: makeConfig(),
+    status: () => ({ state: "running" }),
+    pause: () => "paused",
+    resume: () => "resumed",
+    botInfo: {
+      id: 42,
+      is_bot: true,
+      first_name: "Mimir",
+      username: "test_bot",
+      can_join_groups: true,
+      can_read_all_group_messages: false,
+      supports_inline_queries: false,
+      can_connect_to_business: false,
+      has_main_web_app: false,
+    },
+  });
+
+  bot.api.config.use(async (_prev, method, payload) => {
+    sent.push({ method, payload });
+    return { ok: true, result: { message_id: sent.length, date: 0, chat: { id: 2002, type: "private" } } };
+  });
+
+  // Flood with commands for another bot; none should reply or consume rate-limit quota.
+  for (let i = 1; i <= 25; i++) {
+    await bot.handleUpdate(
+      makeCommandUpdate({ chatId: 2002, text: "/about@other_bot", updateId: i }),
+    );
+  }
+  assert.equal(sent.length, 0);
+
+  // A command for this bot in the same chat must still succeed immediately.
+  await bot.handleUpdate(
+    makeCommandUpdate({ chatId: 2002, text: "/about@test_bot", updateId: 26 }),
+  );
+  assert.equal(sent.length, 1);
+});

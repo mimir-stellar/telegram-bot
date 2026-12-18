@@ -70,21 +70,11 @@ test("decodeEvent: an oversized topic is truncated to the diagnostic bound", () 
   const reason = result.payload.reason;
   assert.equal(typeof reason, "string");
 
-  // Exactly the bound: the truncating branch appends an ellipsis after
-  // MAX_DIAGNOSTIC_LENGTH - 1 characters, so the result is exactly 200 long.
-  assert.equal(
-    reason.length,
-    200,
-    `expected the reason to be truncated to 200 chars, got ${reason.length}`,
-  );
-  assert.ok(reason.endsWith("…"), "a truncated reason must end with an ellipsis");
-
-  // The half-kilobyte value must not survive into the payload.
-  assert.ok(!reason.includes(LONG), "the raw 600-character topic leaked into the reason");
-  assert.ok(
-    reason.includes(LONG.slice(0, 16)),
-    "the reason should still identify which value was rejected",
-  );
+  // The topic-schema check (#1131) rejects the topic before decoding and, by
+  // design, never echoes the offending value: the reason names the field only.
+  assert.ok(reason.length <= 200, `expected the reason within 200 chars, got ${reason.length}`);
+  assert.ok(!reason.includes(LONG.slice(0, 16)), "the raw topic value leaked into the reason");
+  assert.match(reason, /claim_created\.topic\[2\]/, "the reason should identify which field was rejected");
 });
 
 test("decodeEvent: repeated pathological decodes are stable (no cross-call state)", () => {

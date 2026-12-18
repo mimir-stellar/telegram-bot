@@ -318,6 +318,17 @@ The `mimir_telegram_latest_ledger` and `mimir_telegram_target_last_event_ledger`
 lines are omitted when no ledger has been observed yet (cold start or no
 events seen).
 
+**Label validation and escaping**: All Prometheus label keys and values emitted
+by `src/metrics.ts`, `src/stellar/metrics.ts`, and `src/health.ts` are validated
+before exposition:
+
+- Label keys must match `/^[a-zA-Z_][a-zA-Z0-9_]*$/` and must not start with the
+  reserved `__` prefix; malformed keys throw `MetricLabelError` before any bytes
+  are emitted.
+- Label values escape backslashes (`\` -> `\\`), double quotes (`"` -> `\"`), and
+  line feeds (`\n` -> `\n`) per Prometheus text format v0.0.4, while rejecting
+  disallowed C0/DEL/C1 control characters (`\r`, `\0`, `\t`, ANSI ESC `\x1b`,
+  etc.) with `MetricLabelError` (`CONTROL_CHARACTER_IN_LABEL_VALUE`).
 `GET /metrics` also emits `mimir_telegram_rpc_request_latency_ms` (`_bucket`,
 `_sum`, `_count`): a Prometheus histogram of timed RPC awaits (`getEvents` pages
 and a `getHealth` probe when the scan performs one), in milliseconds. Bounds are
@@ -367,6 +378,19 @@ curl -s -o /dev/null -w "%{http_code}" \
 
 ---
 
+### Unsupported HTTP methods on health routes
+
+Any non-`GET` request (such as `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`, or
+`HEAD`) to a health-server `GET` route (`/`, `/health`, `/healthz`,
+`/health/live`, `/livez`, or `/metrics`) is rejected without reading or mutating
+poller state. When `HEALTH_AUTH_TOKEN` is configured, authentication is still
+checked first and unauthenticated requests receive `401`.
+
+**Response — 405**, `Allow: GET`, `Cache-Control: no-store`
+
+```json
+{ "ok": false, "error": "method_not_allowed" }
+```
 ### `GET /atom` (opt-in, disabled by default)
 
 Read-only [Atom 1.0](https://www.rfc-editor.org/rfc/rfc4287) projection of the
@@ -469,6 +493,9 @@ The metrics registry tracks:
 | `mimir_bot_reset_generation` | gauge | Monotonically increasing versioned reset generation persisted across restarts (`METRICS_RESET_FILE`, default `./data/metrics-reset.json`); increments on each process start so operators can distinguish a restart from a real activity drop |
 | `mimir_bot_reset_timestamp_seconds` | gauge | Unix timestamp (seconds) when the current metrics reset generation started |
 
+> **Note:** Missing ledger close times increment `mimir_bot_notification_age_missing_ledger_time_total` without incrementing `mimir_bot_notification_age_samples_total` or overwriting `mimir_bot_last_notification_age_ms`, distinguishing absent chain timestamps from `0` ms delivery lag.
+| `mimir_bot_pending_delivery_queue_age_seconds` | histogram | Age in seconds of pending deliveries in queue, partitioned by stable `destination` class (`channel`, `group`, `dm`, `dead_letter`) with fixed finite buckets (`1`, `5`, `15`, `30`, `60`, `300`, `900`, `3600`, `+Inf`); never uses chat IDs or event IDs as labels |
+
 #### Registration contract
 
 The registry exposes a `register(name, type, help)` method (see
@@ -484,6 +511,7 @@ corrupting the exposition output:
   time rather than producing a `# TYPE`/`# HELP` line that disagrees with the
   value line. The error exposes `metricName`, `field` (`"type"` | `"help"`),
   `existing`, and `attempted` for programmatic inspection.
+| `mimir_bot_rpc_request_latency_ms` | histogram | Fixed-bucket RPC latency in ms by bounded operation class and constant `provider="soroban-rpc"`; no URL or query-string labels |
 
 ```bash
 METRICS_PORT=9090  # in .env or environment
@@ -553,6 +581,8 @@ methods (`Allow: GET` header set).
 | `HEALTH_HOST` | `127.0.0.1` | Bind address for the health server |
 | `HEALTH_PORT` | `8787` (or `PORT` if set by platform) | TCP port; `0` disables the listener |
 | `HEALTH_STALE_MS` | `90000` | `/health` returns 503 if no successful poll within this window |
+| `HEALTH_AUTH_TOKEN` | _(unset — auth disabled)_ | Bearer token required for every health-server route; headers over 4096 UTF-8 bytes get the same empty 401 as malformed values |
+| `HEALTH_SHUTDOWN_GRACE_MS` | `2000` | Grace period (ms) before stalled HTTP client sockets are force-closed on shutdown (`0` closes immediately) |
 | `ATOM_FEED_ENABLED` | `false` | Enables the read-only `GET /atom` route on the health listener |
 | `ATOM_FEED_MAX_ENTRIES` | `50` | Maximum decoded events retained for the feed (minimum 1) |
 | `ATOM_FEED_SELF_URL` | _(unset)_ | Optional public https URL used as the feed's `<link rel="self">` |

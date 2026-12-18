@@ -277,6 +277,8 @@ Failure detection in `decodeEvent` follows a strict sequence:
      - Total event XDR $\le$ `MAX_DECODED_EVENT_XDR_BYTES` (16,384 bytes / 16 KiB).
      - Individual topic XDR $\le$ `MAX_EVENT_TOPIC_XDR_BYTES` (1,024 bytes / 1 KiB).
      - Thrown before `scValToNative(event.value)` allocates JavaScript objects.
+3. **Value Deserialization (Guarded Catch):**
+   - [`findDuplicateMapKey`](../src/stellar/generic-decode.ts) inspects `ScVal` maps (and nested vectors/maps) for conflicting duplicate keys (including cross-type JS property key collisions such as `scvSymbol("stake")` vs `scvString("stake")`) **before** conversion to JavaScript objects. Both `decodeEvent` and `decodeGenericEvent` reject colliding maps with a bounded `unknown` event diagnostic (`reason` $\le 200$ chars).
 4. **Value Deserialization (Guarded Catch):**
    - Deserialization errors from `scValToNative(event.value)` return `{ name: "unknown", eventName, reason: "malformed XDR value: ..." }`.
 5. **Field-Level Validation Errors (Caught by Outer Catch):**

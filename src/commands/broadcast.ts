@@ -880,7 +880,7 @@ export async function handleBroadcastCommand(
     chats,
     deps.broadcastExpiryMs,
     fingerprint,
-    String(ctx.chat?.id),
+    chatId,
   );
 
   const previewText = formatBroadcastPreview(text, chats, fingerprint);

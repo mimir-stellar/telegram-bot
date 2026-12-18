@@ -14,8 +14,12 @@ The `.env.example` file contains the base configuration. The bot uses strict env
 ### Telegram Settings
 - `BOT_TOKEN`: The API token for the Telegram bot. Required.
 - `TELEGRAM_CHAT_ID`: The chat identifier where notifications are posted. Required. Accepts either an integer decimal string (positive or negative, arbitrarily large, e.g. `-1001234567890123456`), or a channel handle such as `@channelusername`. Fractional values (`-100.5`) and exponent notation (`-1e12`) are rejected at startup; identifiers are kept as strings and never converted through JavaScript numbers.
-- `TELEGRAM_TOPIC_ID`: Optional numeric message thread (topic) ID within `TELEGRAM_CHAT_ID`. When set, notifications are posted to that specific topic in a forum-enabled supergroup. Topics are distinct routes even when they share a chat: operator diagnostics report each route's topic identifier separately so operators can tell apart two topics in the same chat. Topic identifiers are shown in operator diagnostics only in redacted form (see below); they are never printed in full in public diagnostics, logs, or health output.
+- `TELEGRAM_CHAT_ID`: The numeric ID or `@channelusername` where notifications are posted. Required.
+- `TELEGRAM_DEFAULT_TOPIC_ID`: Optional positive integer forum topic (`message_thread_id`) used when a notification has no matching category override.
+- `TELEGRAM_CATEGORY_TOPICS`: Optional per-category forum topic overrides (`category:topicId` comma-separated pairs or JSON `{ "category": topicId }`). Category overrides are resolved before `TELEGRAM_DEFAULT_TOPIC_ID`. Setting a category to `off`, `none`, `disabled`, `0`, or `null` explicitly disables topic routing for that category (omitting `message_thread_id` instead of falling back to `TELEGRAM_DEFAULT_TOPIC_ID`). Categories disabled by `NOTIFY_CATEGORIES` are still suppressed before delivery.
 - `MIMIR_LOCALE`: Language for bot replies and notifications. Supported: `en` (default) and `es`; region tags such as `es-MX` resolve to the base language. Any other value fails fast at startup. See [Translator Guide](translating.md).
+- `BROADCAST_CONFIRMATION_STORE_PATH`: Optional path to a JSON file where `/broadcast` confirmation identities (operator, chat, action, expiry, consumed state) are persisted. When set, confirmations that were already consumed or have expired are rejected after a process restart, so a replayed Confirm button cannot re-send a broadcast. Message bodies are never written to disk. Defaults to unset (in-memory only). Use a path on a persistent volume, e.g. `data/broadcast-confirmations.json`.
+- **Slash-command argument limit**: All registered slash commands enforce a shared 256-byte UTF-8 argument limit (`MAX_COMMAND_ARGUMENT_BYTES`) before individual handlers run. Arguments exceeding the limit are rejected with a bounded reply and logged with byte counts only, never full user input.
 - Per-route language preference (`TelegramRoute.locale`): Optional locale override on individual entries in `config.routes` (matched by destination `chatId`). Region tags such as `es-MX` resolve to the base language; omitted or unsupported route locales fall back deterministically to the global `config.locale` and then to `en`. Applies across MarkdownV2, plaintext, HTML, and inline keyboard renderers.
 
 ### Mimir Contract Settings
@@ -23,6 +27,10 @@ The `.env.example` file contains the base configuration. The bot uses strict env
 - `SQUAD_CONTRACT_ID`: The Mimir squad Soroban contract address. Required. Must be a valid `C...` strkey.
 
 ### Network Settings
+- `STELLAR_RPC_URL`: The Soroban RPC endpoint used to poll for events. (e.g., `https://soroban-testnet.stellar.org`).
+- `STELLAR_RPC_EGRESS_ALLOWLIST`: Optional comma-separated list of allowed RPC egress hosts, wildcards, or origins (e.g., `soroban-testnet.stellar.org,*.stellar.org`). When set, both initial RPC URLs and HTTP redirect destinations are validated against the allowlist, while credential-free loopback URLs (`127.0.0.1`, `localhost`, `::1`) remain permitted in `MIMIR_PROFILE=mock`.
+- `STELLAR_HORIZON_URL`: Used for generating transaction links.
+- `STELLAR_EXPLORER_BASE_URL`: Explorer origin for transaction links (default `https://stellar.expert/explorer`). Only `https:` origins become clickable links in notifications; see [notification-links.md](notification-links.md).
 - `STELLAR_RPC_URL`: The Soroban RPC endpoint used to poll for events. (e.g., `https://soroban-testnet.stellar.org`). Must be a valid `http(s)` URL without embedded credentials (`user:pass@host`); invalid URLs fail fast before startup and report only the affected configuration key.
 - `STELLAR_HORIZON_URL`: Used for generating transaction links. Must be a valid `http(s)` URL without embedded credentials.
 - `STELLAR_NETWORK_PASSPHRASE`: Must match the RPC network's passphrase.
@@ -34,19 +42,44 @@ The `.env.example` file contains the base configuration. The bot uses strict env
 - `ACKNOWLEDGE_CURSOR_REPLAY`: Explicitly allow starting the bot when a rollback to an older cursor backup is detected. Defaults to `false` (halts startup to prevent unintended duplicate notifications).
 - `MAX_NOTIFICATIONS_PER_CYCLE`: Operational safeguard. The maximum number of notifications to dispatch in a single poll cycle. Defaults to 20. Prevents Telegram rate limiting if a massive burst of events occurs on-chain. Additional events are skipped (logged), but the cursor advances.
 
-### Market Follow Expiry
-- `FOLLOW_EXPIRY_ENABLED`: Boolean. When `true`, market follows that have been inactive for longer than `FOLLOW_INACTIVITY_MS` are pruned. Defaults to `false`, which preserves the previous behavior of follows persisting indefinitely.
-- `FOLLOW_INACTIVITY_MS`: The inactivity window, in milliseconds, after which a follow expires. Required to be a positive integer when `FOLLOW_EXPIRY_ENABLED=true`; must be at least 60000ms. Ignored when expiry is disabled.
-- Each persisted follow records its `lastActivityAt` timestamp and derived `expiresAt` (`lastActivityAt + FOLLOW_INACTIVITY_MS`). Any user interaction that refers to the market (following, re-following, or viewing its status) refreshes `lastActivityAt` and therefore pushes `expiresAt` forward.
-- Pruning removes only follows whose `expiresAt` is at or before the current time. Active follows are never deleted by the pruning step, and the chain remains authoritative for market state; expiry only affects the bot's own subscription list.
-- Expiry is best-effort housekeeping: a follow may remain briefly after its `expiresAt` until the next prune pass, and notification delivery does not claim exactly-once guarantees.
-
 ### Notification Filtering
 - `NOTIFY_ENABLED`, `NOTIFY_MARKET`, `NOTIFY_SQUAD`: Coarse boolean kill switches for global or per-contract notifications (all default to `true`).
 - `SILENT_EVENTS`: Comma-separated event names sent without sound. Defaults to deposits, withdrawals, and fee claims; unknown names fail configuration validation.
 - `NOTIFY_CATEGORIES` (along with aliases `NOTIFICATION_CATEGORIES`, `NOTIFY_EVENT_CATEGORIES`, `EVENT_CATEGORIES`, and `CLAIM_CATEGORIES`): Optional allowlist restricting `mimir-market` `claim_created` notifications by category.
 - For full details on defaults, evaluation precedence, and worked examples, see [Notification Filters](notification-filters.md).
 - **Zero active routes**: When every configured route is disabled (`NOTIFY_ENABLED=false`, or both `NOTIFY_MARKET` and `NOTIFY_SQUAD` set to `false`), the notifier reports an explicit `no-active-routes` status instead of a healthy delivery status. No notification is ever reported as delivered in this state; each would-be event is counted as suppressed and logged at warn level with the reason `no active routes`.
+
+### Routing Preview (Dry Run)
+Routing previews report which Telegram destinations an event would be delivered to, without calling Telegram `sendMessage`. The preview uses the same decision path as live notification delivery, so it returns:
+- **matched**: destinations that would receive the notification.
+- **filtered**: destinations excluded by `NOTIFY_ENABLED`, `NOTIFY_MARKET`, `NOTIFY_SQUAD`, `NOTIFY_CATEGORIES` (and aliases), or other notification filters.
+- **unavailable**: destinations that cannot currently receive messages (for example, a missing or unconfigured `TELEGRAM_CHAT_ID`).
+
+Previews are read-only: they perform no Telegram API calls, do not advance the cursor, and do not write to `CURSOR_FILE`. A preview does not guarantee delivery; the live path remains the authority for what is actually sent.
+
+### Resolution Latency Analysis
+- **Conflicting terminal events**: The resolution-latency reducer (`src/stellar/resolution-latency.ts`) tracks terminal events per identity. If two or more terminal events for the same identity disagree on their resolution (for example, one reports `resolved` and another reports `cancelled`), the reducer does **not** silently keep the last event. It returns an explicit inconsistency result naming the identity and the conflicting resolutions, and no latency summary is produced for that identity.
+- Identical repeated terminal events for the same identity are treated as duplicates and do not constitute a conflict.
+- This is a read-only analytical behavior. It does not alter notification dispatch, the cursor, or any on-chain state.
+### Operator Digest Preview
+Operators can inspect the current pending digest window via `/digestpreview [grouped|flat]` (backed by `previewPendingDigest` in `src/notifications/digest-preview.ts` and the optional `digestWindow` dependency on `CommandDeps`).
+- **Live builder, non-consuming**: renders pending events through `formatDigest` without draining or mutating the pending window (for example, `DeferredQueue.peek()`), so subsequent scheduled flushes still receive all pending events.
+- **Operator authorization**: protected by the existing `OPERATOR_TELEGRAM_USER_ID` gate (`operatorOnly: true`, `hidden: true`). Non-operators and deployments without `OPERATOR_TELEGRAM_USER_ID` are silently ignored without reading the pending window.
+- **Completeness & schedule**: preserves period completeness metadata (`rpc_gap`, `restart`) and displays the next scheduled digest timestamp when provided.
+
+### Dead-Letter Queue Capacity Gauge
+The dead-letter queue (DLQ) capacity gauge reports how full the failed-notification queue is, as a bounded value. It exposes only counts: `used` (current entries) and `max` (configured maximum entries). Message bodies, chat IDs and payload contents are never included.
+- **Output**: `dead_letter_capacity_used` and `dead_letter_capacity_max` gauges, plus a derived `dead_letter_capacity_utilization` ratio in the range `0`–`1` (`used / max`, clamped to `1`).
+- **Queue disabled**: When the dead-letter queue is disabled, `max` reports `0`, `used` reports `0`, and utilization reports `0`. The gauges are still registered so dashboards do not break; no entries are ever recorded and no alert should fire on them.
+- **Zero-capacity guard**: If `max` is `0` while the queue is enabled, utilization is reported as `0` rather than dividing by zero.
+
+### Digest Scheduling Preferences
+Digest batching is configured per destination (chat or channel) so that non-critical notifications can be grouped and delivered on a schedule instead of immediately.
+- `DIGEST_SCHEDULES`: Optional JSON object mapping a destination ID (numeric chat ID or `@channelusername`) to a digest interval in minutes, e.g. `{"-1001234567890":15,"@mimir_updates":60}`. Destinations not listed receive notifications immediately (the existing behavior).
+- Each interval must be an integer between `5` and `1440` (inclusive). Values outside this range, non-integer values, or a malformed JSON object fail fast at startup with a configuration error listing the offending entry.
+- Interval validation is applied per destination; a destination must be configured exactly once.
+- **Critical notifications are never delayed.** Events that are classified as critical (for example, those affecting funded state or requiring immediate attention) are dispatched immediately to their destination regardless of any digest schedule. Only non-critical notifications are grouped into digests.
+- Digest delivery is best-effort: the bot does not claim exactly-once delivery. If a digest flush fails, it is logged and retried on the next scheduled window.
 
 ### Shareable Archive Privacy Review
 Shareable event archives (JSONL captures produced by the archive helpers) can be checked before they leave the operator's machine. The privacy review mode scans an archive file and produces a deterministic findings report. It is fully offline: it performs no network calls to Telegram, Stellar RPC, or Horizon, and it never modifies the archive.
@@ -61,6 +94,15 @@ Shareable event archives (JSONL captures produced by the archive helpers) can be
 ### Health Reporting
 - `HEALTH_HOST` & `HEALTH_PORT`: Binds a local HTTP endpoint for health probes (e.g., Kubernetes liveness probes). Set port to 0 to disable.
 - `HEALTH_STALE_MS`: Marks the health endpoint as degraded if no successful poll completes within this window (e.g., 90000ms).
+- `HEALTH_AUTH_TOKEN`: Optional bearer token for all health/metrics routes. Authorization headers over 4096 UTF-8 bytes (including `Bearer `) are rejected with the same empty `401` as other malformed values.
+- `HEALTH_SHUTDOWN_GRACE_MS`: Bounds how long operational HTTP servers (`/health`, `/metrics`) wait for active or stalled client connections during shutdown before force-closing sockets (defaults to `2000` ms; `0` force-closes immediately).
+
+### Logging
+- `LOG_LEVEL`: Minimum severity emitted (`info` by default).
+- `LOG_FORMAT`: Console format (`text` by default, or `json` for one JSON object per line).
+- `LOG_FILE`: Optional path for a local JSONL operational log. Unset by default; records are appended as redacted JSON lines regardless of `LOG_FORMAT`.
+- `LOG_FILE_MAX_BYTES`: Rotation threshold in bytes (10 MiB by default; invalid values fall back to the default).
+- `LOG_FILE_MAX_FILES`: Total local files retained, including the active file (5 by default, clamped to 1–50). `1` keeps only the active file.
 - `HEALTH_AUTH_TOKEN`: Optional bearer token; all health-lister routes, including the Atom feed, require it when set. Required in practice when binding beyond loopback.
 
 ### Read-only Atom Feed
@@ -78,12 +120,17 @@ Shareable event archives (JSONL captures produced by the archive helpers) can be
 ### Telegram Failures and Rate Limits
 - **Behavior**: If Telegram's API is unreachable or rate-limits the bot (HTTP 429), the `grammy` framework handles standard retry-after backoffs. If the dispatch completely fails, the bot logs the failure.
 - **Safeguard**: `MAX_NOTIFICATIONS_PER_CYCLE` prevents internal bursts from hitting Telegram's strict anti-spam rate limits.
-- **Delivery Semantics**: Notification delivery is at-least-once in the best case and is not guaranteed to be exactly-once. Diagnostics must not claim otherwise.
+- **Delivery semantics**: Notification delivery is at-least-once in the presence of failures and is **not** exactly-once. Do not rely on delivery receipts as proof of a chain event having been announced.
 
-### Route Diagnostics and Redaction
-- Operator route diagnostics list each configured Telegram route with its destination chat and topic identifiers so that separate topics within the same chat can be distinguished. Topic identifiers are reported per route, even when multiple routes share the same chat.
-- Destination identifiers (chat IDs, channel usernames, and topic IDs) are redacted from public diagnostics (health endpoints, public metrics, and shared logs). Only a short masked form such as `***1234` is displayed.
-- Full identifiers appear only in operator-only diagnostics that require `HEALTH_AUTH_TOKEN` authorization. Topic identifiers follow the same rule: they are masked in every public surface and are never emitted in full outside authorized operator diagnostics.
+### Broadcast Confirmations
+- **Behavior**: `/broadcast` confirmations are bound to the issuing operator, the chat in which they were issued, and the action (confirm or cancel). Each identity is consumed on first use.
+- **Pending List & Explicit Cancellation**: Operators in private chat can inspect their active pending confirmations with `/broadcast list` (or `/confirmations`) and explicitly cancel an action by ID (`/broadcast cancel <id>`, `/confirmations cancel <id>`, `/confirmations cancel all`, or via the inline cancel button). The pending confirmation store and listing are bounded to `MAX_PENDING_CONFIRMATIONS` (20 entries, oldest evicted at capacity). Listings show only the current operator's unexpired actions with remaining time and expiry timestamp, and report only destination counts so target chat IDs or other operators' actions are never exposed.
+- **Restarts**: When `BROADCAST_CONFIRMATION_STORE_PATH` is set, identities survive restarts. Replayed or expired confirmations are rejected after a restart. Without it, pending confirmations are lost on restart and are rejected as unknown.
+- **Expired Callbacks & Recovery Hints**: When an operator interacts with an expired broadcast confirmation or cancellation callback, the callback query is acknowledged exactly once with a localized alert dialog (`ctx.answerCallbackQuery`) and the prompt message is updated with a localized recovery hint directing the authorized operator to recreate the action via `/broadcast`.
+
+### Pause Confirmations
+- **Behavior**: Operator `/pause` commands require inline confirmation. The callback verifies operator authorization and enforces a TTL (`PAUSE_CONFIRM_TTL_MS`, 5 minutes).
+- **Expired Callbacks & Recovery Hints**: If the pause confirmation prompt expires before the operator confirms, the callback is acknowledged exactly once with a localized alert dialog and the prompt message is updated with a recovery hint directing the operator to run `/pause` again. Failed message edits (such as deleted prompt messages) do not trigger duplicate callback acknowledgments.
 
 ### Cursor Management and Restarts
 - **Behavior**: The cursor (the last ingested event's ledger sequence and ID) is persisted to `CURSOR_FILE` after events are dispatched along with a monotonic `recoveryGeneration`.
@@ -110,4 +157,4 @@ Shareable event archives (JSONL captures produced by the archive helpers) can be
 ### Rollback
 - Since the bot is read-only, rolling back to an older version requires no on-chain coordination or state migrations.
 - **Cursor Compatibility**: If a rollback happens, ensure the older version is compatible with the format in `CURSOR_FILE` (a JSON object with `ledger` and `id`). If incompatible, clear the cursor file for a cold start lookback.
-- **Follow Store Compatibility**: Follow records gained `lastActivityAt` and `expiresAt` fields. Older versions ignore these extra fields, so rolling back is safe; follows simply stop expiring until expiry is re-enabled.
+- **Broadcast Store Compatibility**: The confirmation file is versioned (`version: 1`). Rolling back to a version without this feature simply ignores the file; in-flight confirmations are then lost, which fails closed.

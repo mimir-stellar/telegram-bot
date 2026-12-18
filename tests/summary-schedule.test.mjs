@@ -128,7 +128,7 @@ test("scheduler fires at the scheduled time", async () => {
     assert.deepStrictEqual(runs, [Date.UTC(2024, 0, 1, 9, 0, 0)]);
     await scheduler.stop();
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -154,7 +154,7 @@ test("scheduler fires missed run once on restart", async () => {
     assert.strictEqual(runs.length, 2);
     await scheduler.stop();
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -187,6 +187,71 @@ test("scheduler reports complete context on normal tick and restart-incomplete c
       completeness: { complete: true, reasons: [] },
     });
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+test("nextAllowedWindowStart & nextAllowedRun defer quiet-hours runs until allowed window", () => {
+  const quietHours = { window: { start: 22, end: 6 } };
+  const sameDayQuiet = { window: { start: "02:00", end: "06:00" } };
+
+  // 23:00 UTC -> deferred to next day 06:00 UTC
+  assert.strictEqual(
+    nextAllowedWindowStart(quietHours, Date.UTC(2024, 0, 1, 23, 0, 0)),
+    Date.UTC(2024, 0, 2, 6, 0, 0),
+  );
+  // 03:00 UTC -> deferred to same day 06:00 UTC
+  assert.strictEqual(
+    nextAllowedWindowStart(quietHours, Date.UTC(2024, 0, 2, 3, 0, 0)),
+    Date.UTC(2024, 0, 2, 6, 0, 0),
+  );
+  // Same-day window 02:00-06:00 at 04:00 -> 06:00
+  assert.strictEqual(
+    nextAllowedWindowStart(sameDayQuiet, Date.UTC(2024, 0, 2, 4, 0, 0)),
+    Date.UTC(2024, 0, 2, 6, 0, 0),
+  );
+  // Outside quiet hours -> unchanged
+  assert.strictEqual(
+    nextAllowedWindowStart(quietHours, Date.UTC(2024, 0, 2, 6, 0, 0)),
+    Date.UTC(2024, 0, 2, 6, 0, 0),
+  );
+  // Scheduled daily@02:00 from 00:00 -> deferred to 06:00
+  assert.strictEqual(
+    nextAllowedRun(parseSchedule("daily@02:00"), Date.UTC(2024, 0, 2, 0, 0, 0), quietHours),
+    Date.UTC(2024, 0, 2, 6, 0, 0),
+  );
+  // Invalid nowMs throws ScheduleParseError
+  assert.throws(
+    () => nextAllowedWindowStart(quietHours, Number.NaN),
+    ScheduleParseError,
+  );
+});
+
+test("scheduler with quietHours defers due digest until allowed window", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "test-schedule-quiet-"));
+  try {
+    const store = new FileLastRunStore(join(dir, "last-run"));
+    const clock = fakeClock(Date.UTC(2024, 0, 1, 21, 0, 0));
+    const runs = [];
+    const scheduler = createScheduler({
+      schedule: "daily@02:00",
+      quietHours: { window: { start: 22, end: 6 } },
+      clock,
+      lastRunStore: store,
+      run: (at) => {
+        runs.push(at);
+      },
+    });
+    await scheduler.start();
+
+    // At 02:00 UTC (inside quiet hours), digest must NOT fire yet
+    await clock.advanceTo(Date.UTC(2024, 0, 2, 2, 30, 0));
+    assert.strictEqual(runs.length, 0);
+
+    // At 06:00 UTC (allowed window), deferred digest fires once
+    await clock.advanceTo(Date.UTC(2024, 0, 2, 6, 0, 0));
+    assert.strictEqual(runs.length, 1);
+    await scheduler.stop();
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });

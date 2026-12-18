@@ -42,7 +42,7 @@ export const unfollowCommand = defineCommand({
     }
 
     try {
-      const removed = deps.followStore.unfollow(chatId, arg);
+      const removed = await deps.followStore.unfollow(chatId, arg);
       if (removed) {
         await ctx.reply(
           `✅ *Unfollowed* \`${escapeMd(arg)}\`\\.`,

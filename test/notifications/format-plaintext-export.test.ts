@@ -47,7 +47,7 @@ describe("formatNotificationExport — accessible plaintext contract (#921)", ()
     assert.match(out, /Claim #7/);
     assert.match(out, /resolved/);
     assert.match(out, /winner:\s*creator/);
-    assert.match(out, /Confidence: 85/);
+    assert.match(out, /Confidence: .*85%/);
     assert.match(out, /ledger 100/);
   });
 

@@ -142,7 +142,7 @@ test("cursor stall: warns and marks cursorStalled when cursor never advances beh
   } finally {
     poller.stop();
     console.warn = origWarn;
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -197,7 +197,7 @@ test("cursor stall: idle at tip does not mark cursorStalled", async () => {
   } finally {
     poller.stop();
     console.warn = origWarn;
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -244,6 +244,6 @@ test("cursor stall: advancing cursor resets stall counters", async () => {
     assert.notEqual(market.cursor, makeCursor(startLedger));
   } finally {
     poller.stop();
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });

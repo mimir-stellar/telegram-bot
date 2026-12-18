@@ -14,7 +14,8 @@ services:
     environment:
       MIMIR_PROFILE: mock
       NODE_ENV: development
-    command: ["npm", "run", "mock:rpc"]
+    # Runtime image has production deps only (no tsx), so run the compiled JS.
+    command: ["node", "dist/stellar/mock-rpc.js"]
     ports:
       - "8000:8000"
     volumes:
@@ -38,7 +39,7 @@ services:
       STELLAR_RPC_URL: http://mock-rpc:8000
       TELEGRAM_MODE: fake
       DRI_RUN: "true"
-    command: ["npm", "run", "mock:poll"]
+    command: ["node", "dist/mock-run.js"]
     depends_on:
       mock-rpc:
         condition: service_healthy

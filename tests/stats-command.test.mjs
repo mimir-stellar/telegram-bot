@@ -33,11 +33,11 @@ test('statsMessage renders counters and uptime', () => {
   );
 });
 
-test('statsMessage renders missing counters as 0', () => {
+test('statsMessage renders missing counters as n/a', () => {
   const out = statsMessage({}, 5000);
 
-  assert.match(out, /^Notifications: sent 0, failed 0, skipped 0$/m);
-  assert.match(out, /^RPC: calls 0, errors 0$/m);
+  assert.match(out, /^Notifications: sent n\/a, failed n\/a, skipped n\/a$/m);
+  assert.match(out, /^RPC: calls n\/a, errors n\/a$/m);
   assert.doesNotMatch(out, /undefined|NaN/);
 });
 
@@ -295,11 +295,14 @@ test('/stats is advertised in the menu and has a /help stats detail page', async
   const { bot, sent, menus, config } = harness();
 
   await registerCommands(bot, config);
-  assert.equal(menus.length, 1);
-  assert.deepEqual(menus[0].commands.find((c) => c.command === 'stats'), {
-    command: 'stats',
-    description: 'Notification and RPC counters with process uptime',
-  });
+  // The fixture configures an operator, so a second operator-scoped menu is sent too.
+  assert.equal(menus.length, 2);
+  for (const menu of menus) {
+    assert.deepEqual(menu.commands.find((c) => c.command === 'stats'), {
+      command: 'stats',
+      description: 'Notification and RPC counters with process uptime',
+    });
+  }
 
   await bot.handleUpdate(commandUpdate('/help stats', { updateId: 2 }));
   assert.equal(sent.length, 1);

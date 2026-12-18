@@ -260,7 +260,7 @@ test("readArchive rejects an oversized record inside an archive file before pars
     const seen = [];
     await assert.rejects(
       async () => {
-        for await (const ev of readArchive(archiveDir, { maxLineBytes: 512, chunkBytes: 256 })) {
+        for await (const ev of readArchive(archiveDir, { maxLineBytes: 512, chunkBytes: 256, retainCommitted: true })) {
           seen.push(ev.eventId);
         }
       },
@@ -273,7 +273,8 @@ test("readArchive rejects an oversized record inside an archive file before pars
       },
     );
 
-    assert.deepEqual(seen, ["event-1"]);
+    // Metadata pre-validation scans every file with the bounded reader before iteration, so nothing is yielded.
+    assert.deepEqual(seen, []);
   });
 });
 
