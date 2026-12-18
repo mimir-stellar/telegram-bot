@@ -1457,9 +1457,11 @@ what it claims. Two checks enforce that, and CI runs both after `npm ci`:
 
 - `npm run lockfile:check` — offline. The lockfile is `lockfileVersion` 3, its
   root entry matches `package.json`'s dependency ranges exactly, every package
-  resolves to a `registry.npmjs.org` tarball with a `sha512` integrity hash, and
-  every direct dependency is pinned at the top level. Drift is reported by
-  package name instead of being silently re-resolved.
+  resolves to a `registry.npmjs.org` tarball with a `sha512` integrity hash,
+  every direct dependency is pinned at the top level, and no package declares
+  install-time lifecycle scripts (`hasInstallScript: true`) unless it is on the
+  reviewed `INSTALL_SCRIPT_ALLOWLIST` in `scripts/check-lockfile.mjs`. Drift is
+  reported by package name instead of being silently re-resolved.
 - `npm run lockfile:reproduce` — asks npm to regenerate the lockfile from itself
   in a scratch directory and fails if the resolved package set changes, so a
   hand-edited or partially-resolved lockfile cannot land. The repository working
