@@ -18,7 +18,11 @@ import { normalizeCategory } from "../stellar/category.js";
 import { appUrlFor } from "./app-links.js";
 import { escapeMdLinkUrl, safeLinkUrl } from "./link-safety.js";
 import { iconForCategory } from "./category-icons.js";
-import { groupDigestEvents, sortDigestEvents } from "./digest-grouping.js";
+import {
+  groupDigestEvents,
+  sortDigestEvents,
+  type DigestPeriodCompleteness,
+} from "./digest-grouping.js";
 import { confidenceIndicator } from "./confidence.js";
 import { sanitizeUserText } from "./sanitize.js";
 import { settlementLines } from "./settlement.js";
@@ -80,6 +84,11 @@ export function escapeMd(text: string): string {
 
 export const TELEGRAM_MAX_MESSAGE_LENGTH = 4096;
 
+/** Length in UTF-16 code units, the unit Telegram's 4096 limit is counted in. */
+function utf16Length(text: string): number {
+  return text.length;
+}
+
 export function splitTelegramMessage(
   text: string,
   limit: number = TELEGRAM_MAX_MESSAGE_LENGTH,
@@ -118,6 +127,93 @@ export function splitTelegramMessage(
 
   if (utf16Length(remaining) > 0) parts.push(remaining);
   return parts;
+}
+
+/** Options for {@link formatMarkdownListPages} and the list builders built on it. */
+export interface MarkdownListPagesOptions {
+  /**
+   * Maximum length in UTF-16 code units for each rendered page.
+   * Defaults to {@link TELEGRAM_MAX_MESSAGE_LENGTH} (4096).
+   */
+  maxLength?: number;
+  /**
+   * Optional row cap. Rows past it are dropped and replaced by one
+   * `…and N more` line. Unset (default) keeps every row and pages them instead.
+   */
+  maxRows?: number;
+}
+
+/** Collapse line breaks to single spaces so an untrusted value stays on its list row. */
+export function singleLine(text: string): string {
+  return text.replace(/[\r\n\u2028\u2029]+/g, " ");
+}
+
+function listPageHeader(title: string, page: number, totalPages: number): string {
+  return totalPages > 1 ? `${title} ${escapeMd(`(${page}/${totalPages})`)}` : title;
+}
+
+/**
+ * Render a titled MarkdownV2 list as one or more Telegram-bounded pages.
+ *
+ * - `title` and every row must already be MarkdownV2-escaped, and each row
+ *   must be a single line (no `\n`); a multi-line row throws `RangeError`.
+ * - When `title`, a blank line and every row fit in `maxLength`, returns one
+ *   page that is exactly `[title, "", ...rows].join("\n")`.
+ * - Otherwise the rows are split with {@link splitTelegramMessage} under a
+ *   budget that leaves room for the widest page header. Every row fits that
+ *   budget, so the splitter only cuts at the newlines between rows: a row, and
+ *   so every MarkdownV2 escape and entity inside it, is never cut in half.
+ *   Each page repeats the title with a `(page/total)` counter.
+ * - `maxRows`, when set, caps the rows before paging and appends an
+ *   `…and N more` line for the rest.
+ * - Throws `RangeError` if `maxLength` or `maxRows` is invalid, or if
+ *   `maxLength` is too small for the page header plus the longest row.
+ */
+export function formatMarkdownListPages(
+  title: string,
+  rows: readonly string[],
+  options: MarkdownListPagesOptions = {},
+): string[] {
+  const limit = options.maxLength ?? TELEGRAM_MAX_MESSAGE_LENGTH;
+  if (!Number.isFinite(limit) || limit < 1) {
+    throw new RangeError(`formatMarkdownListPages maxLength must be >= 1, got ${limit}`);
+  }
+  const maxLength = Math.floor(limit);
+
+  let lines = [...rows];
+  if (options.maxRows !== undefined) {
+    const { maxRows } = options;
+    if (!Number.isInteger(maxRows) || maxRows < 0) {
+      throw new RangeError(`formatMarkdownListPages maxRows must be an integer >= 0, got ${maxRows}`);
+    }
+    const hidden = lines.length - maxRows;
+    if (hidden > 0) {
+      lines = lines.slice(0, maxRows);
+      lines.push(`_${escapeMd(`…and ${hidden} more`)}_`);
+    }
+  }
+
+  if (lines.some((line) => /[\r\n]/.test(line))) {
+    throw new RangeError("formatMarkdownListPages rows must be single lines");
+  }
+
+  const single = [title, "", ...lines].join("\n");
+  if (utf16Length(single) <= maxLength) return [single];
+
+  // The page count can never exceed the row count, so this header is the widest any page gets.
+  const reserve = utf16Length(listPageHeader(title, lines.length, lines.length)) + 2; // "\n\n"
+  const bodyLimit = maxLength - reserve;
+  const longestRow = lines.reduce((max, line) => Math.max(max, utf16Length(line)), 0);
+  if (bodyLimit < 1 || longestRow > bodyLimit) {
+    throw new RangeError(
+      `formatMarkdownListPages maxLength ${maxLength} cannot fit the page header and a complete row`,
+    );
+  }
+
+  const chunks = splitTelegramMessage(lines.join("\n"), bodyLimit);
+  return chunks.map(
+    (chunk, index) => `${listPageHeader(title, index + 1, chunks.length)}\n\n${chunk}`,
+  );
 }
 
 function describeError(error: unknown): string {
@@ -257,29 +353,6 @@ export interface FormatDigestOptions {
    * partial observation rather than a complete ledger summary.
    */
   completeness?: Partial<DigestPeriodCompleteness>;
-}
-
-function digestHeader(count: number, completeness: DigestPeriodCompleteness): string {
-  if (completeness.complete) {
-    return `*Mimir Digest* — ${count} events in this cycle`;
-  }
-  const label = formatCompletenessLabel(completeness) ?? "Incomplete period";
-  const noun = count === 1 ? "event" : "events";
-  return `*Mimir Digest* — ${escapeMd(label)} \\(${count} observed ${noun}, partial\\)`;
-}
-
-/** Options for {@link formatDigestPages}. */
-export interface FormatDigestPagesOptions extends FormatDigestOptions {
-  /**
-   * Maximum length in UTF-16 code units for each rendered Telegram message page.
-   * Defaults to {@link TELEGRAM_MAX_MESSAGE_LENGTH} (4096).
-   */
-  maxLength?: number;
-}
-
-interface DigestEntry {
-  groupHeader: string | null;
-  line: string;
 }
 
 /** Options for {@link formatDigestPages}. */
@@ -423,63 +496,6 @@ export function formatDigest(
   if (options.grouped) return renderGroupedDigest(events);
   const lines = events.map(flatLine);
   return [digestHeader(events.length), "", ...lines].join("\n");
-}
-
-/**
- * Format a digest into one or more Telegram-bounded MarkdownV2 continuation pages.
- *
- * - Returns `[]` when `events` is empty.
- * - When the full digest fits within `maxLength`, returns a single page identical
- *   to {@link formatDigest}.
- * - When pagination is required, splits strictly on complete event summaries
- *   (never mid-line, mid-surrogate-pair, or mid-MarkdownV2 escape), repeats the
- *   group header when a multi-event group continues onto a new page, and retains
- *   the same total event count across every page header (`(page/total)`).
- * - Throws `RangeError` if `maxLength` is invalid or too small to fit a page
- *   header plus a single complete event summary.
- */
-export function formatDigestPages(
-  events: readonly DecodedEvent[],
-  options: FormatDigestPagesOptions = {},
-): string[] {
-  const limit = options.maxLength ?? TELEGRAM_MAX_MESSAGE_LENGTH;
-  if (!Number.isFinite(limit) || limit < 1) {
-    throw new RangeError(`formatDigestPages maxLength must be >= 1, got ${limit}`);
-  }
-  const maxLength = Math.floor(limit);
-  if (events.length === 0) return [];
-
-  const grouped = options.grouped === true;
-  const single = formatDigest(events, { grouped });
-  if (single !== null && single.length <= maxLength) {
-    return [single];
-  }
-
-  const totalEvents = events.length;
-  const entries = buildDigestEntries(events, grouped);
-
-  let estimatedTotal = 2;
-  let packedPages: string[][] = [];
-  for (let pass = 0; pass < 8; pass += 1) {
-    const worstHeaderLen = digestHeader(totalEvents, estimatedTotal, estimatedTotal).length;
-    const maxBodyLength = maxLength - worstHeaderLen - 2; // "\n\n"
-    if (maxBodyLength < 1) {
-      throw new RangeError(
-        `formatDigestPages maxLength ${maxLength} cannot fit digest header and a complete event summary`,
-      );
-    }
-    packedPages = packDigestEntries(entries, maxBodyLength, maxLength);
-    const actualTotal = Math.max(2, packedPages.length);
-    if (String(actualTotal).length <= String(estimatedTotal).length) {
-      break;
-    }
-    estimatedTotal = actualTotal;
-  }
-
-  const totalPages = packedPages.length;
-  return packedPages.map(
-    (lines, index) => `${digestHeader(totalEvents, index + 1, totalPages)}\n\n${lines.join("\n")}`,
-  );
 }
 
 /**
