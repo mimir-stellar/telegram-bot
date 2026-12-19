@@ -80,9 +80,39 @@ function revivePayload(payload: ScanJsonEvent["payload"]): ScanJsonEvent["payloa
 }
 
 /**
- * Revive bigint fields in a single ScanJsonEvent.
+ * Revive bigint fields in a single ScanJsonEvent, validating its id and ledger.
  */
-function reviveEvent(event: ScanJsonEvent): ScanJsonEvent {
+function reviveEvent(
+  event: ScanJsonEvent,
+  targetLabel: string,
+  index: number,
+  seenEventIds: Map<string, number>,
+): ScanJsonEvent {
+  if (!event || typeof event !== "object" || Array.isArray(event)) {
+    throw new ScanReviverError(`${targetLabel}.events[${index}]: expected an event object`);
+  }
+  if (typeof event.eventId !== "string" || event.eventId.trim().length === 0) {
+    throw new ScanReviverError(
+      `${targetLabel}.events[${index}]: missing or invalid 'eventId' (expected non-empty string)`,
+    );
+  }
+  if (
+    typeof event.ledger !== "number" ||
+    !Number.isSafeInteger(event.ledger) ||
+    event.ledger < 0
+  ) {
+    throw new ScanReviverError(
+      `${targetLabel}.events[${index}] (eventId=${JSON.stringify(event.eventId)}): missing or invalid 'ledger' (expected non-negative safe integer)`,
+    );
+  }
+  const firstIndex = seenEventIds.get(event.eventId);
+  if (firstIndex !== undefined) {
+    throw new ScanReviverError(
+      `${targetLabel}.events[${index}]: duplicate eventId ${JSON.stringify(event.eventId)} (first seen at index ${firstIndex})`,
+    );
+  }
+  seenEventIds.set(event.eventId, index);
+
   return {
     ...event,
     payload: revivePayload(event.payload),
@@ -92,10 +122,15 @@ function reviveEvent(event: ScanJsonEvent): ScanJsonEvent {
 /**
  * Revive bigint fields in a ScanJsonTarget.
  */
-function reviveTarget(target: ScanJsonTarget): ScanJsonTarget {
+function reviveTarget(target: ScanJsonTarget, targetIndex: number): ScanJsonTarget {
+  const label = `targets[${targetIndex}]`;
+  if (!target || typeof target !== "object" || !Array.isArray(target.events)) {
+    throw new ScanReviverError(`${label}: missing or invalid 'events' array`);
+  }
+  const seenEventIds = new Map<string, number>();
   return {
     ...target,
-    events: target.events.map(reviveEvent),
+    events: target.events.map((ev, idx) => reviveEvent(ev, label, idx, seenEventIds)),
   };
 }
 

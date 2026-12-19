@@ -27,6 +27,110 @@ export type EventDiff = {
   fields?: FieldDiff[];
 };
 
+const MAX_REPORTED_ISSUES = 20;
+
+/**
+ * Thrown when a scan-diff input report fails structural, event-id, or ledger
+ * validation (e.g. duplicate event ids within one report, missing/empty ids,
+ * or missing/non-numeric ledgers).
+ */
+export class ScanDiffValidationError extends Error {
+  readonly label: string;
+  readonly issues: readonly string[];
+
+  constructor(label: string, issues: readonly string[]) {
+    const shown = issues.slice(0, MAX_REPORTED_ISSUES);
+    const extra =
+      issues.length > shown.length
+        ? `\n  - ... and ${issues.length - shown.length} more issue(s)`
+        : "";
+    super(`Invalid scan report (${label}):\n${shown.map((i) => `  - ${i}`).join("\n")}${extra}`);
+    this.name = "ScanDiffValidationError";
+    this.label = label;
+    this.issues = issues;
+  }
+}
+
+function describeValue(value: unknown): string {
+  if (value === undefined) return "undefined";
+  if (value === null) return "null";
+  if (typeof value === "number") return String(value);
+  if (typeof value === "string") return JSON.stringify(value.slice(0, 40));
+  if (typeof value === "boolean") return String(value);
+  return typeof value;
+}
+
+/**
+ * Validate a scan report's event list, rejecting missing/empty ids, duplicate
+ * ids within the same report, and missing/non-numeric/unsafe/negative ledgers.
+ *
+ * Returns a map keyed by validated event id.
+ */
+export function validateScanReport(
+  report: ScanReport,
+  label: string = "report",
+): Map<string, ScanEvent> {
+  if (!report || typeof report !== "object" || Array.isArray(report)) {
+    throw new ScanDiffValidationError(label, ["expected a report object"]);
+  }
+  if (report.events !== undefined && !Array.isArray(report.events)) {
+    throw new ScanDiffValidationError(label, ['"events" must be an array']);
+  }
+
+  const events = report.events ?? [];
+  const issues: string[] = [];
+  const firstIndexById = new Map<string, number>();
+  const eventMap = new Map<string, ScanEvent>();
+
+  for (let i = 0; i < events.length; i += 1) {
+    const ev = events[i] as unknown;
+    if (!ev || typeof ev !== "object" || Array.isArray(ev)) {
+      issues.push(`events[${i}]: expected an event object, got ${describeValue(ev)}`);
+      continue;
+    }
+
+    const record = ev as Record<string, unknown>;
+    const rawId = record.id;
+    const hasValidId = typeof rawId === "string" && rawId.trim().length > 0;
+    if (!hasValidId) {
+      issues.push(
+        `events[${i}]: missing or invalid event id (expected non-empty string, got ${describeValue(rawId)})`,
+      );
+    }
+
+    const rawLedger = record.ledger;
+    const hasValidLedger =
+      typeof rawLedger === "number" && Number.isSafeInteger(rawLedger) && rawLedger >= 0;
+    if (!hasValidLedger) {
+      const idTag = hasValidId ? ` (id=${JSON.stringify(rawId)})` : "";
+      issues.push(
+        `events[${i}]${idTag}: missing or invalid ledger (expected non-negative safe integer, got ${describeValue(rawLedger)})`,
+      );
+    }
+
+    if (hasValidId) {
+      const id = rawId as string;
+      const firstIndex = firstIndexById.get(id);
+      if (firstIndex !== undefined) {
+        issues.push(
+          `events[${i}]: duplicate event id ${JSON.stringify(id)} (first seen at events[${firstIndex}])`,
+        );
+      } else {
+        firstIndexById.set(id, i);
+        if (hasValidLedger) {
+          eventMap.set(id, ev as ScanEvent);
+        }
+      }
+    }
+  }
+
+  if (issues.length > 0) {
+    throw new ScanDiffValidationError(label, issues);
+  }
+
+  return eventMap;
+}
+
 const BIGINT_REGEX = /^-?\d+$/;
 
 function isBigIntString(value: unknown): value is string {
@@ -114,20 +218,8 @@ export function diffScans(
   beforeReport: ScanReport,
   afterReport: ScanReport,
 ): EventDiff[] {
-  const beforeEvents = Array.isArray(beforeReport.events) ? beforeReport.events : [];
-  const afterEvents = Array.isArray(afterReport.events) ? afterReport.events : [];
-  const beforeMap = new Map<string, ScanEvent>();
-  const afterMap = new Map<string, ScanEvent>();
-  for (const ev of beforeEvents) {
-    if (ev && typeof ev.id === "string") {
-      beforeMap.set(ev.id, ev);
-    }
-  }
-  for (const ev of afterEvents) {
-    if (ev && typeof ev.id === "string") {
-      afterMap.set(ev.id, ev);
-    }
-  }
+  const beforeMap = validateScanReport(beforeReport, "before");
+  const afterMap = validateScanReport(afterReport, "after");
 
   const diffs: EventDiff[] = [];
   const allIds = Array.from(new Set([...beforeMap.keys(), ...afterMap.keys()]));
@@ -135,15 +227,15 @@ export function diffScans(
     const before = beforeMap.get(id);
     const after = afterMap.get(id);
     if (!before && after) {
-      diffs.push({ id, ledger: Number(after.ledger ?? 0), status: "added" });
+      diffs.push({ id, ledger: after.ledger, status: "added" });
     } else if (before && !after) {
-      diffs.push({ id, ledger: Number(before.ledger ?? 0), status: "removed" });
+      diffs.push({ id, ledger: before.ledger, status: "removed" });
     } else if (before && after) {
       const fields = comparePayloads(before.payload, after.payload);
       if (fields.length > 0) {
         diffs.push({
           id,
-          ledger: Number(after.ledger ?? before.ledger ?? 0),
+          ledger: after.ledger,
           status: "changed",
           fields,
         });
@@ -206,6 +298,7 @@ function parseReport(raw: string, label: string): ScanReport {
   if (report.events !== undefined && !Array.isArray(report.events)) {
     throw new Error(`Invalid report in ${label}: "events" must be an array`);
   }
+  validateScanReport(report, label);
   return report;
 }
 

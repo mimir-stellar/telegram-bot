@@ -570,3 +570,68 @@ test("handles zero bigint values", () => {
   assert.strictEqual(typeof revived.targets[0].events[0].payload.totalPaid, "bigint");
   assert.strictEqual(revived.targets[0].events[0].payload.totalPaid, 0n);
 });
+
+test("rejects duplicate eventIds within a target", () => {
+  const report = {
+    format: "mimir-scan-v1",
+    network: "test",
+    rpcUrl: "https://example.com",
+    ledgers: { oldest: 1, latest: 100 },
+    targets: [
+      {
+        source: "market",
+        contractId: MARKET_CONTRACT,
+        pages: 1,
+        eventCount: 2,
+        truncated: false,
+        lastEventLedger: 100,
+        cursor: "test",
+        startLedger: 1,
+        startClamped: false,
+        histogram: {},
+        events: [
+          { ledger: 100, txHash: "a".repeat(64), eventId: "dup-1", summary: "a", payload: { name: "unknown" } },
+          { ledger: 101, txHash: "b".repeat(64), eventId: "dup-1", summary: "b", payload: { name: "unknown" } },
+        ],
+      },
+    ],
+  };
+
+  assert.throws(
+    () => reviveScanReport(JSON.stringify(report)),
+    (err) => err instanceof ScanReviverError && /duplicate eventId "dup-1"/.test(err.message),
+  );
+});
+
+test("rejects missing or non-numeric ledgers in scan report events", () => {
+  for (const badLedger of [undefined, null, "100", "abc", -5, 10.5]) {
+    const report = {
+      format: "mimir-scan-v1",
+      network: "test",
+      rpcUrl: "https://example.com",
+      ledgers: { oldest: 1, latest: 100 },
+      targets: [
+        {
+          source: "market",
+          contractId: MARKET_CONTRACT,
+          pages: 1,
+          eventCount: 1,
+          truncated: false,
+          lastEventLedger: 100,
+          cursor: "test",
+          startLedger: 1,
+          startClamped: false,
+          histogram: {},
+          events: [
+            { ledger: badLedger, txHash: "a".repeat(64), eventId: "evt-1", summary: "a", payload: { name: "unknown" } },
+          ],
+        },
+      ],
+    };
+
+    assert.throws(
+      () => reviveScanReport(JSON.stringify(report)),
+      (err) => err instanceof ScanReviverError && /missing or invalid 'ledger'/.test(err.message),
+    );
+  }
+});
