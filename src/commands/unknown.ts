@@ -15,6 +15,28 @@ import { type UnknownCommandMessages, UNKNOWN_COMMAND_MESSAGES, messagesFor } fr
 
 export type { UnknownCommandMessages };
 
+/** Minimal visible-command metadata shape used to build unknown-command suggestions. */
+export interface SuggestableCommand {
+  readonly command: string;
+  readonly operatorOnly?: boolean;
+}
+
+/**
+ * Build the unknown-command suggestion list from visible command metadata.
+ *
+ * Hidden commands are excluded upstream by `visibleCommandMetadata`. When
+ * `includeOperatorCommands` is false, operator-only commands are also omitted
+ * so non-operators never receive operator command names in typo hints.
+ */
+export function suggestionCommandNames(
+  visibleCommands: readonly SuggestableCommand[],
+  includeOperatorCommands: boolean = false,
+): string[] {
+  return visibleCommands
+    .filter((entry) => includeOperatorCommands || entry.operatorOnly !== true)
+    .map((entry) => entry.command);
+}
+
 /** How long to suppress repeated hints to the same chat, in milliseconds. */
 export const HINT_COOLDOWN_MS = 30_000;
 

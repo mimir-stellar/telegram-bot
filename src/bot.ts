@@ -34,7 +34,9 @@ import {
   operatorAllowed,
   registeredCommands,
   validateCommandCatalogue,
+  visibleCommandMetadata,
   type CommandDeps,
+  type CommandMetadata,
   type CommandModule,
 } from "./commands/index.js";
 import {
@@ -50,6 +52,7 @@ import {
   canSendHint,
   closestCommand,
   recordHint,
+  suggestionCommandNames,
   unknownCommandReply,
 } from "./commands/unknown.js";
 
@@ -299,6 +302,7 @@ export function registerCommandHandlers(bot: Bot | CommandRegistrar, deps: BotDe
       registrar as Required<Pick<CommandRegistrar, "on">>,
       deps.config,
       modules.map(({ command }) => command),
+      visibleCommandMetadata(deps.config, deps),
     );
   }
 }
@@ -337,7 +341,12 @@ function registerUnknownCommandFallback(
   bot: Required<Pick<CommandRegistrar, "on">>,
   config: BotConfig,
   knownCommandNames: readonly string[],
+  visibleCommands: readonly CommandMetadata[],
 ): void {
+  const knownCommandSet = new Set(knownCommandNames.map((name) => name.toLowerCase()));
+  const publicSuggestions = suggestionCommandNames(visibleCommands, false);
+  const operatorSuggestions = suggestionCommandNames(visibleCommands, true);
+
   bot.on("message:entities:bot_command", async (ctx: Context) => {
     if (ctx.chat?.type !== "private") return;
 
@@ -356,14 +365,16 @@ function registerUnknownCommandFallback(
     // If it targets another bot, ignore.
     if (isCommandForAnotherBot(ctx)) return;
 
-    // Already handled by a known-command handler — do nothing.
-    if (knownCommandNames.includes(cmdName)) return;
+    // Already handled by a known-command handler (including hidden operator
+    // commands) — do nothing so hidden commands never trigger a hint.
+    if (knownCommandSet.has(cmdName.toLowerCase())) return;
 
     // Rate-limit: one hint per chat per HINT_COOLDOWN_MS.
     const chatId = ctx.chat.id;
     if (!canSendHint(chatId)) return;
 
-    const reply = unknownCommandReply(cmdName, closestCommand(cmdName, knownCommandNames), config.locale);
+    const suggestions = isOperator(ctx, config) ? operatorSuggestions : publicSuggestions;
+    const reply = unknownCommandReply(cmdName, closestCommand(cmdName, suggestions), config.locale);
     try {
       await ctx.reply(reply);
       recordHint(chatId);

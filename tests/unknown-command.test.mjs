@@ -19,6 +19,7 @@ import test from "node:test";
 import {
   closestCommand,
   levenshtein,
+  suggestionCommandNames,
   unknownCommandReply,
   canSendHint,
   recordHint,
@@ -27,6 +28,7 @@ import {
 } from "../dist/commands/unknown.js";
 
 import { createBot, clearHintState as botClearHintState } from "../dist/bot.js";
+import { registeredCommands, visibleCommandMetadata } from "../dist/commands/index.js";
 
 // ---------------------------------------------------------------------------
 // Helpers shared by integration cases
@@ -508,5 +510,121 @@ test("private chat with locale=en receives an English hint", async () => {
     replies[0].text,
     EN_MESSAGES.unknownCommandMessages.noSuggestion("xyzzy"),
     "reply must be the English catalogue entry",
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Security: hidden and operator-only commands stay out of suggestions
+// ---------------------------------------------------------------------------
+
+test("suggestionCommandNames builds suggestions from visible metadata and gates operator commands", () => {
+  const hiddenCommands = registeredCommands()
+    .filter((m) => m.hidden === true)
+    .map((m) => m.command);
+  assert.ok(hiddenCommands.includes("export"), "expected /export to be registered as hidden");
+  assert.ok(hiddenCommands.includes("matchpreview"), "expected /matchpreview to be registered as hidden");
+  assert.ok(hiddenCommands.includes("digestpreview"), "expected /digestpreview to be registered as hidden");
+
+  const visible = visibleCommandMetadata(makeConfig({ operatorTelegramUserId: "42" }));
+  const publicNames = suggestionCommandNames(visible, false);
+  const operatorNames = suggestionCommandNames(visible, true);
+
+  for (const hidden of hiddenCommands) {
+    assert.ok(!publicNames.includes(hidden), `hidden /${hidden} must not appear in public suggestions`);
+    assert.ok(!operatorNames.includes(hidden), `hidden /${hidden} must not appear in operator suggestions`);
+  }
+
+  assert.ok(!publicNames.includes("pause"), "operator-only /pause must not appear in public suggestions");
+  assert.ok(operatorNames.includes("pause"), "visible operator command /pause is available to operator");
+  assert.ok(publicNames.includes("help"), "public /help must remain in suggestions");
+});
+
+test("typos close to hidden operator commands never suggest hidden command names", async () => {
+  const operatorId = 42;
+  const bot = createBot({
+    config: makeConfig({ operatorTelegramUserId: String(operatorId) }),
+    status: makeStatus,
+    botInfo: FAKE_BOT_INFO,
+  });
+
+  const cases = [
+    { typo: "expor", forbidden: "/export", chatId: 3001, fromId: 999 },
+    { typo: "matchprevie", forbidden: "/matchpreview", chatId: 3002, fromId: 999 },
+    { typo: "digestprevie", forbidden: "/digestpreview", chatId: 3003, fromId: 999 },
+    // Even the configured operator must not receive hidden commands as suggestions.
+    { typo: "expor", forbidden: "/export", chatId: 3004, fromId: operatorId },
+  ];
+
+  for (const { typo, forbidden, chatId, fromId } of cases) {
+    botClearHintState();
+    const update = makeCommandUpdate({ chatId, chatType: "private", command: typo });
+    update.message.from.id = fromId;
+    const replies = await dispatch(bot, update);
+
+    assert.equal(replies.length, 1, `/${typo} should receive a fallback hint`);
+    assert.ok(
+      !replies[0].text.includes(forbidden),
+      `hint for /${typo} leaked hidden command ${forbidden}: ${replies[0].text}`,
+    );
+    assert.ok(
+      !replies[0].text.includes("Did you mean"),
+      `/${typo} should fall back to generic /help guidance instead of suggesting a hidden command`,
+    );
+  }
+});
+
+test("exact hidden operator commands (including case variants) are treated as known and never trigger a hint", async () => {
+  const bot = createBot({
+    config: makeConfig({ operatorTelegramUserId: "42" }),
+    status: makeStatus,
+    botInfo: FAKE_BOT_INFO,
+  });
+
+  for (const [index, cmd] of ["export", "EXPORT", "matchpreview", "digestpreview"].entries()) {
+    botClearHintState();
+    const update = makeCommandUpdate({
+      chatId: 3100 + index,
+      chatType: "private",
+      command: cmd,
+      updateId: 100 + index,
+    });
+    update.message.from.id = 999; // non-operator
+    const replies = await dispatch(bot, update);
+    assert.equal(
+      replies.length,
+      0,
+      `hidden command /${cmd} must be ignored silently for non-operators with no unknown-command hint`,
+    );
+  }
+});
+
+test("operator-only visible commands are withheld from non-operator suggestions but suggested to the operator", async () => {
+  const operatorId = 42;
+  const bot = createBot({
+    config: makeConfig({ operatorTelegramUserId: String(operatorId) }),
+    status: makeStatus,
+    botInfo: FAKE_BOT_INFO,
+  });
+
+  // Non-operator typing /resum must not be suggested /resume.
+  botClearHintState();
+  const nonOpUpdate = makeCommandUpdate({ chatId: 3201, chatType: "private", command: "resum" });
+  nonOpUpdate.message.from.id = 999;
+  const nonOpReplies = await dispatch(bot, nonOpUpdate);
+  assert.equal(nonOpReplies.length, 1);
+  assert.ok(
+    !nonOpReplies[0].text.includes("/resume"),
+    `non-operator must not receive operator command /resume suggestion: ${nonOpReplies[0].text}`,
+  );
+
+  // Configured operator typing /resum receives the visible /resume suggestion.
+  botClearHintState();
+  const opUpdate = makeCommandUpdate({ chatId: 3202, chatType: "private", command: "resum" });
+  opUpdate.message.from.id = operatorId;
+  const opReplies = await dispatch(bot, opUpdate);
+  assert.equal(opReplies.length, 1);
+  assert.ok(
+    opReplies[0].text.includes("/resume"),
+    `configured operator should receive visible /resume suggestion: ${opReplies[0].text}`,
   );
 });
