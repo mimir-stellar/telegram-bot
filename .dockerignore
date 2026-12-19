@@ -1,9 +1,23 @@
 node_modules
 npm-debug.log
+npm-debug.log*
+*.log
+*.tsbuildinfo
 dist
+coverage
 .git
 .gitignore
+# Local secrets: keep the documented example, exclude real dotenv files.
 .env
+.env.*
+!.env.example
+# Runtime state written by the bot (cursors, locks, logs, archives).
+data/
+# Editor / OS local state.
+.DS_Store
+Thumbs.db
+.idea/
+config.bat
 .dockerignore
 tests
 docs

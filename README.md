@@ -114,6 +114,13 @@ docker run -d \
   mimir-telegram-bot
 ```
 
+`.dockerignore` keeps local state out of the build context: `data/`, `.env` and
+`.env.*` (except `.env.example`), logs, coverage output, and editor/OS files.
+Configuration is supplied at run time with `--env-file .env` (or compose
+environment variables), and state lives in the mounted `data/` volume. The image
+contains `dist/`, the package files and production dependencies needed by
+`npm start`.
+
 `.env.example` ships with the live Stellar Testnet contract ids, so the only two
 values you must supply are `BOT_TOKEN` and `TELEGRAM_CHAT_ID`. To split traffic,
 set `TELEGRAM_MARKET_CHAT_ID` and/or `TELEGRAM_SQUAD_CHAT_ID`; each overrides the
