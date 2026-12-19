@@ -69,6 +69,7 @@ import { normalizeCategory } from "./stellar/category.js";
 import { assertRpcEndpointUrl, RpcEndpointUrlError } from "./stellar/rpc-guard.js";
 import { parseSchedule } from "./notifications/schedule.js";
 import { DEFAULT_DIGEST_MAX_PENDING } from "./notifications/digest-checkpoint.js";
+import { isSafeLinkUrl, MAX_LINK_LENGTH } from "./notifications/link-safety.js";
 
 /** Named Stellar networks the bot understands. `custom` is any other passphrase. */
 export type StellarNetwork = "testnet" | "mainnet" | "futurenet" | "custom";
@@ -831,6 +832,44 @@ function collector(profile: Record<string, string>) {
     },
 
     /**
+     * Validate a notification link base URL (`STELLAR_EXPLORER_BASE_URL` /
+     * `MIMIR_APP_URL`) against the shared link-safety policy (`safeLinkUrl`),
+     * allowing loopback `http://` only under the `mock` profile.
+     */
+    safeLinkBaseUrl(
+      name: string,
+      fallback: string,
+      opts: { allowLoopbackHttp: boolean },
+    ): string {
+      const value = read(name);
+      if (value === undefined) return fallback;
+      if (!isSafeLinkUrl(value, opts)) {
+        const hint = opts.allowLoopbackHttp
+          ? `an https URL (or loopback http:// under MIMIR_PROFILE=${MOCK_PROFILE_NAME}) with no userinfo, whitespace, or control chars and <= ${MAX_LINK_LENGTH} chars`
+          : `an https URL with no userinfo, whitespace, or control chars and <= ${MAX_LINK_LENGTH} chars (loopback http:// is only allowed under MIMIR_PROFILE=${MOCK_PROFILE_NAME})`;
+        problems.push(`${name} must be ${hint}; got "${value}"`);
+        return fallback;
+      }
+      return value;
+    },
+
+    optionalSafeLinkBaseUrl(
+      name: string,
+      opts: { allowLoopbackHttp: boolean },
+    ): string | null {
+      const value = read(name);
+      if (value === undefined) return null;
+      if (!isSafeLinkUrl(value, opts)) {
+        const hint = opts.allowLoopbackHttp
+          ? `an https URL (or loopback http:// under MIMIR_PROFILE=${MOCK_PROFILE_NAME}) with no userinfo, whitespace, or control chars and <= ${MAX_LINK_LENGTH} chars`
+          : `an https URL with no userinfo, whitespace, or control chars and <= ${MAX_LINK_LENGTH} chars (loopback http:// is only allowed under MIMIR_PROFILE=${MOCK_PROFILE_NAME})`;
+        problems.push(`${name} must be ${hint}; got "${value}"`);
+        return null;
+      }
+      return value;
+    },
+
+    /**
      * Parse an optional https-only URL. Returns `null` when unset, and also
      * when the value is unusable — a Telegram button must never carry an
      * off-site or plain-http origin, so the problem is reported and the link
@@ -1197,9 +1236,10 @@ function stellarFrom(c: ReturnType<typeof collector>): StellarConfig {
     ...(activeProfileName() === MOCK_PROFILE_NAME ? { allowLoopbackRpc: true } : {}),
     horizonUrl: c.url("STELLAR_HORIZON_URL", namedDefaults.horizonUrl),
     networkPassphrase: c.get("STELLAR_NETWORK_PASSPHRASE") ?? namedDefaults.passphrase,
-    explorerBaseUrl: c.url(
+    explorerBaseUrl: c.safeLinkBaseUrl(
       "STELLAR_EXPLORER_BASE_URL",
       "https://stellar.expert/explorer",
+      { allowLoopbackHttp: activeProfileName() === MOCK_PROFILE_NAME },
     ),
   };
 }
@@ -1374,7 +1414,9 @@ export function loadConfig(): BotConfig {
     logBufferLines: c.int("LOG_BUFFER_LINES", DEFAULTS.logBufferLines, 0),
     telegramWebhookUrl: c.optionalUrl("TELEGRAM_WEBHOOK_URL"),
     telegramApiRoot: c.loopbackApiRoot("TELEGRAM_API_ROOT"),
-    mimirAppUrl: c.optionalHttpsUrl("MIMIR_APP_URL"),
+    mimirAppUrl: c.optionalSafeLinkBaseUrl("MIMIR_APP_URL", {
+      allowLoopbackHttp: activeProfileName() === MOCK_PROFILE_NAME,
+    }),
     healthAuthToken: c.optionalSecret("HEALTH_AUTH_TOKEN"),
     atomFeedEnabled: c.bool("ATOM_FEED_ENABLED", DEFAULTS.atomFeedEnabled),
     atomFeedMaxEntries: c.int("ATOM_FEED_MAX_ENTRIES", DEFAULTS.atomFeedMaxEntries, 1),

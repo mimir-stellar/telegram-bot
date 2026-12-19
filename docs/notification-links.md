@@ -20,9 +20,12 @@ clickable link through one shared policy in
 - contains no whitespace, control, bidi-override or zero-width characters,
 - is at most `MAX_LINK_LENGTH` (2048) characters.
 
-`STELLAR_EXPLORER_BASE_URL` still accepts `http://` at config load (for local
-explorers), but an `http:` explorer produces no clickable link: notifications
-show the inert `tx` label instead.
+`STELLAR_EXPLORER_BASE_URL` and `MIMIR_APP_URL` are validated against this same
+link-safety policy at configuration load (`src/config.ts`), so non-`https:`
+origins, URLs carrying userinfo, control/bidi characters, or lengths over
+`MAX_LINK_LENGTH` fail fast at boot instead of silently dropping links at render
+time. Loopback `http://` origins (`127.0.0.1`, `localhost`, `[::1]`) are
+accepted only when `MIMIR_PROFILE=mock`.
 
 ## Unsafe links render as inert text
 

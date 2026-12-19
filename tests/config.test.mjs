@@ -465,3 +465,80 @@ test("loadConfig: ATOM_FEED_SELF_URL accepts https and rejects http", () => {
     });
   });
 });
+
+// ── Link-policy validation for STELLAR_EXPLORER_BASE_URL & MIMIR_APP_URL (#1337) ──
+
+test("loadConfig: rejects non-https, userinfo, control-char, and oversized STELLAR_EXPLORER_BASE_URL & MIMIR_APP_URL", () => {
+  const badUrls = [
+    "http://stellar.expert/explorer",
+    "http://127.0.0.1:8080/explorer",
+    "http://localhost:3000",
+    "javascript:alert(1)",
+    "ftp://example.invalid/explorer",
+    "https://user:pass@stellar.expert/explorer",
+    "https://stellar.expert/\u202eexplorer",
+    `https://stellar.expert/${"a".repeat(2050)}`,
+  ];
+
+  for (const url of badUrls) {
+    withEnv(validBotEnv({ STELLAR_EXPLORER_BASE_URL: url, MIMIR_PROFILE: undefined }), () => {
+      assert.throws(() => loadConfig(), (err) => {
+        assert.ok(err instanceof ConfigError);
+        assert.ok(
+          err.problems.some((p) => p.includes("STELLAR_EXPLORER_BASE_URL")),
+          `Expected STELLAR_EXPLORER_BASE_URL problem for "${url}", got: ${JSON.stringify(err.problems)}`,
+        );
+        return true;
+      });
+    });
+
+    withEnv(validBotEnv({ MIMIR_APP_URL: url, MIMIR_PROFILE: undefined }), () => {
+      assert.throws(() => loadConfig(), (err) => {
+        assert.ok(err instanceof ConfigError);
+        assert.ok(
+          err.problems.some((p) => p.includes("MIMIR_APP_URL")),
+          `Expected MIMIR_APP_URL problem for "${url}", got: ${JSON.stringify(err.problems)}`,
+        );
+        return true;
+      });
+    });
+  }
+});
+
+test("loadConfig: allows loopback http for STELLAR_EXPLORER_BASE_URL and MIMIR_APP_URL only in mock profile", () => {
+  for (const url of [
+    "http://127.0.0.1:8080/explorer",
+    "http://localhost:3000/app",
+    "http://[::1]:3000/app",
+  ]) {
+    withEnv(
+      {
+        MIMIR_PROFILE: "mock",
+        STELLAR_EXPLORER_BASE_URL: url,
+        MIMIR_APP_URL: url,
+      },
+      () => {
+        const cfg = loadConfig();
+        assert.equal(cfg.explorerBaseUrl, url);
+        assert.equal(cfg.mimirAppUrl, url);
+      },
+    );
+  }
+
+  // Non-loopback http:// is STILL rejected even in mock profile.
+  withEnv(
+    {
+      MIMIR_PROFILE: "mock",
+      STELLAR_EXPLORER_BASE_URL: "http://evil.example/explorer",
+      MIMIR_APP_URL: "http://evil.example/app",
+    },
+    () => {
+      assert.throws(() => loadConfig(), (err) => {
+        assert.ok(err instanceof ConfigError);
+        assert.ok(err.problems.some((p) => p.includes("STELLAR_EXPLORER_BASE_URL")));
+        assert.ok(err.problems.some((p) => p.includes("MIMIR_APP_URL")));
+        return true;
+      });
+    },
+  );
+});

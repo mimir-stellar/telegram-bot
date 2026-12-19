@@ -28,13 +28,27 @@ export const MAX_LINK_LENGTH = 2048;
 /** Whitespace, C0/C1 controls and bidi/zero-width format characters. */
 const UNSAFE_URL_CHARS = /[\s\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/u;
 
+export interface SafeLinkUrlOptions {
+  /**
+   * Permit plain `http:` URLs pointing exclusively at loopback hosts
+   * (`127.0.0.1`, `localhost`, `[::1]`). Reserved for `MIMIR_PROFILE=mock`.
+   */
+  allowLoopbackHttp?: boolean;
+}
+
+/** True when `hostname` is a loopback address (`127.0.0.1`, `localhost`, or `::1`). */
+export function isLoopbackHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return lower === "127.0.0.1" || lower === "localhost" || lower === "::1" || lower === "[::1]";
+}
+
 /**
  * Return `url` unchanged when it is safe to render as a link, otherwise null.
  *
  * The original string is returned (not `URL#href`) so links that were already
  * safe render byte-for-byte as before.
  */
-export function safeLinkUrl(url: unknown): string | null {
+export function safeLinkUrl(url: unknown, options: SafeLinkUrlOptions = {}): string | null {
   if (typeof url !== "string") return null;
   if (url.length === 0 || url.length > MAX_LINK_LENGTH) return null;
   if (UNSAFE_URL_CHARS.test(url)) return null;
@@ -45,15 +59,20 @@ export function safeLinkUrl(url: unknown): string | null {
   } catch {
     return null;
   }
-  if (!SAFE_LINK_PROTOCOLS.includes(parsed.protocol)) return null;
   if (!parsed.hostname) return null;
   if (parsed.username || parsed.password) return null;
-  return url;
+  if (SAFE_LINK_PROTOCOLS.includes(parsed.protocol)) {
+    return url;
+  }
+  if (options.allowLoopbackHttp && parsed.protocol === "http:" && isLoopbackHostname(parsed.hostname)) {
+    return url;
+  }
+  return null;
 }
 
 /** True when {@link safeLinkUrl} would accept `url`. */
-export function isSafeLinkUrl(url: unknown): boolean {
-  return safeLinkUrl(url) !== null;
+export function isSafeLinkUrl(url: unknown, options?: SafeLinkUrlOptions): boolean {
+  return safeLinkUrl(url, options) !== null;
 }
 
 /**
