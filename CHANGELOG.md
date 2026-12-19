@@ -4,6 +4,18 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+**Durable state writes across power loss** (#1322)
+
+- The cursor, counters, cursor backup metadata and message-index writers now
+  fsync the temp file before the rename and fsync the directory after it
+  (`writeFileDurable` in `src/utils/durable-write.ts`), so a power loss can no
+  longer leave an empty or truncated state file behind a committed rename.
+  Directory fsync is best-effort on platforms that do not support it (Windows,
+  some network file systems). File formats and temp-file names are unchanged;
+  see `docs/state-files.md`. Covered by `tests/durable-write.test.mjs`.
+
 ### Added
 
 **Archive coverage comparison**
