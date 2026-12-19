@@ -608,6 +608,11 @@ function defaultHealthPort(): number {
   return fallbackHealthPort(process.env.PORT);
 }
 
+/** Plain base-10 integer spelling (rejects hex, octal, binary, exponents, `+`, decimals). */
+const PLAIN_DECIMAL_INT_RE = /^-?\d+$/;
+const UNSIGNED_DECIMAL_INT_RE = /^\d+$/;
+const MAX_TCP_PORT = 65_535;
+
 /** Strkey for a contract: `C` + 55 base32 characters. */
 const CONTRACT_ID_RE = /^C[A-Z2-7]{55}$/;
 
@@ -852,16 +857,24 @@ function collector(profile: Record<string, string>) {
       return value;
     },
 
-    int(name: string, fallback: number, min: number): number {
+    int(name: string, fallback: number, min: number, max?: number): number {
       const raw = read(name);
       if (raw === undefined) return fallback;
+      if (!PLAIN_DECIMAL_INT_RE.test(raw)) {
+        problems.push(`${name} must be an integer (plain decimal digits); got "${raw}"`);
+        return fallback;
+      }
       const parsed = Number(raw);
-      if (!Number.isFinite(parsed) || !Number.isInteger(parsed)) {
-        problems.push(`${name} must be an integer; got "${raw}"`);
+      if (!Number.isSafeInteger(parsed)) {
+        problems.push(`${name} must be an integer within safe integer range; got "${raw}"`);
         return fallback;
       }
       if (parsed < min) {
         problems.push(`${name} must be >= ${min}; got ${parsed}`);
+        return fallback;
+      }
+      if (max !== undefined && parsed > max) {
+        problems.push(`${name} must be <= ${max}; got ${parsed}`);
         return fallback;
       }
       return parsed;
@@ -903,9 +916,13 @@ function collector(profile: Record<string, string>) {
     optionalPositiveInt(name: string): number | undefined {
       const raw = read(name);
       if (raw === undefined) return undefined;
+      if (!UNSIGNED_DECIMAL_INT_RE.test(raw)) {
+        problems.push(`${name} must be a positive integer (plain decimal digits); got "${raw}"`);
+        return undefined;
+      }
       const parsed = Number(raw);
-      if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed <= 0) {
-        problems.push(`${name} must be a positive integer; got "${raw}"`);
+      if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+        problems.push(`${name} must be a positive integer within safe integer range; got "${raw}"`);
         return undefined;
       }
       return parsed;
@@ -914,13 +931,15 @@ function collector(profile: Record<string, string>) {
     optionalPort(name: string): number | null {
       const raw = read(name);
       if (raw === undefined) return null;
-      const parsed = Number(raw);
-      if (!Number.isFinite(parsed) || !Number.isInteger(parsed)) {
-        problems.push(`${name} must be an integer port number (1–65535); got "${raw}"`);
+      if (!UNSIGNED_DECIMAL_INT_RE.test(raw)) {
+        problems.push(
+          `${name} must be an integer port number (1–${MAX_TCP_PORT}, plain decimal digits); got "${raw}"`,
+        );
         return null;
       }
-      if (parsed < 1 || parsed > 65_535) {
-        problems.push(`${name} must be between 1 and 65535; got ${parsed}`);
+      const parsed = Number(raw);
+      if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > MAX_TCP_PORT) {
+        problems.push(`${name} must be between 1 and ${MAX_TCP_PORT}; got ${raw}`);
         return null;
       }
       return parsed;
