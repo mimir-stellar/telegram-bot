@@ -39,7 +39,9 @@ The payout-and-fee accounting for a resolved claim: `Paid out` is what winners
 receive, `fees` is what the protocol kept, and `Owed to challengers` is what the
 winning challengers get. The related `dust` field is the tiny USDC remainder
 left over from dividing the payout — fractions of a cent that cannot be split
-further.
+further. When `Paid out` exceeds `Owed to challengers`, `Total fees`, and `Dust`
+combined, the message adds an explicit `Unattributed remainder` line so the
+displayed amounts and percentages account for the full gross payout (100.00%).
 
 ### 🏆 Challenger paid
 

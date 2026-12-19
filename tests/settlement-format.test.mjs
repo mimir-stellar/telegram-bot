@@ -225,3 +225,122 @@ test("zero totals payload renders safely without division errors", () => {
   assert.ok(plain);
   assert.deepEqual(extractNumbers(md), extractNumbers(plain));
 });
+
+// ── Unattributed remainder (totalPaid > owed + fees + dust) ───────────────────
+
+function sumBasisPoints(items) {
+  return items.reduce((acc, item) => {
+    const match = /^(\d+)\.(\d{2})%$/.exec(item.percent);
+    assert.ok(match, `unexpected percent format: ${item.percent}`);
+    return acc + Number(match[1]) * 100 + Number(match[2]);
+  }, 0);
+}
+
+test("unattributed remainder: shown explicitly when totalPaid exceeds owed + fees + dust", () => {
+  const payload = {
+    claimId: 21,
+    totalPaid: 20n * USDC_SCALE,
+    owedToChallengers: 12n * USDC_SCALE,
+    totalFees: 2n * USDC_SCALE,
+    dust: 1n * USDC_SCALE,
+  };
+
+  const lines = settlementLines(payload);
+  assert.deepEqual(lines, [
+    "Owed to challengers: 12.0000000 USDC (60.00%)",
+    "Total fees: 2.0000000 USDC (10.00%)",
+    "Dust: 1.0000000 USDC (5.00%)",
+    "Unattributed remainder: 5.0000000 USDC (25.00%)",
+  ]);
+
+  const breakdown = settlementBreakdown(payload);
+  assert.equal(breakdown.length, 4);
+  assert.equal(breakdown[3].label, "Unattributed remainder");
+  assert.equal(breakdown[3].amount, 5n * USDC_SCALE);
+  assert.equal(sumBasisPoints(breakdown), 10_000);
+
+  const event = makeMarketSettledEvent(payload);
+  const md = formatEvent(TEST_CONFIG, event);
+  const plain = formatPlainTextEvent(TEST_CONFIG, event);
+  assert.ok(plain.includes("Unattributed remainder: 5.0000000 USDC (25.00%)"));
+  assert.ok(md.includes("Unattributed remainder: 5\\.0000000 USDC \\(25\\.00%\\)"));
+  assert.deepEqual(extractNumbers(md), extractNumbers(plain));
+});
+
+test("unattributed remainder: omitted when totalPaid equals or is less than owed + fees + dust", () => {
+  const exact = settlementBreakdown({
+    totalPaid: 15n * USDC_SCALE,
+    owedToChallengers: 12n * USDC_SCALE,
+    totalFees: 2n * USDC_SCALE,
+    dust: 1n * USDC_SCALE,
+  });
+  assert.equal(exact.length, 3);
+  assert.equal(sumBasisPoints(exact), 10_000);
+
+  const below = settlementBreakdown({
+    totalPaid: 10n * USDC_SCALE,
+    owedToChallengers: 12n * USDC_SCALE,
+    totalFees: 2n * USDC_SCALE,
+    dust: 1n * USDC_SCALE,
+  });
+  assert.equal(below.length, 3);
+  assert.equal(sumBasisPoints(below), 10_000);
+});
+
+test("unattributed remainder: 1-stroop remainder is still surfaced and percentages sum to 100.00%", () => {
+  const payload = {
+    totalPaid: 10n * USDC_SCALE + 1n,
+    owedToChallengers: 9n * USDC_SCALE,
+    totalFees: 1n * USDC_SCALE,
+    dust: 0n,
+  };
+
+  const breakdown = settlementBreakdown(payload);
+  assert.equal(breakdown.length, 4);
+  assert.equal(breakdown[3].label, "Unattributed remainder");
+  assert.equal(breakdown[3].amount, 1n);
+  assert.equal(breakdown[3].formattedAmount, "0.0000001 USDC");
+  assert.equal(sumBasisPoints(breakdown), 10_000);
+});
+
+test("unattributed remainder: all-remainder payout (owed/fees/dust zero, totalPaid positive) attributes 100.00%", () => {
+  const payload = {
+    totalPaid: 25n * USDC_SCALE,
+    owedToChallengers: 0n,
+    totalFees: 0n,
+    dust: 0n,
+  };
+
+  const lines = settlementLines(payload);
+  assert.deepEqual(lines, [
+    "Owed to challengers: 0.0000000 USDC (0.00%)",
+    "Total fees: 0.0000000 USDC (0.00%)",
+    "Dust: 0.0000000 USDC (0.00%)",
+    "Unattributed remainder: 25.0000000 USDC (100.00%)",
+  ]);
+  assert.equal(sumBasisPoints(settlementBreakdown(payload)), 10_000);
+});
+
+test("displayed percentages account for the full 100.00% gross on repeating fractions", () => {
+  // 1/3, 1/3, 0, 1/3 would sum to 99.99% with independent rounding.
+  const thirds = settlementBreakdown({
+    totalPaid: 30n * USDC_SCALE,
+    owedToChallengers: 10n * USDC_SCALE,
+    totalFees: 10n * USDC_SCALE,
+    dust: 0n,
+  });
+  assert.equal(thirds.length, 4);
+  assert.equal(thirds[2].percent, "0.00%");
+  assert.equal(sumBasisPoints(thirds), 10_000);
+
+  // 1/6, 1/6, 0, 4/6 would sum to 100.01% with independent half-up rounding.
+  const sixths = settlementBreakdown({
+    totalPaid: 60n * USDC_SCALE,
+    owedToChallengers: 10n * USDC_SCALE,
+    totalFees: 10n * USDC_SCALE,
+    dust: 0n,
+  });
+  assert.equal(sixths.length, 4);
+  assert.equal(sixths[2].percent, "0.00%");
+  assert.equal(sumBasisPoints(sixths), 10_000);
+});
