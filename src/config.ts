@@ -790,6 +790,22 @@ function collector(profile: Record<string, string>) {
     optionalUrl(name: string): string | null {
       const value = read(name);
       if (value === undefined) return null;
+      
+      // Webhook URLs must use https (Telegram requirement)
+      if (name === "TELEGRAM_WEBHOOK_URL") {
+        try {
+          const parsed = new URL(value);
+          if (parsed.protocol !== "https:") {
+            problems.push(`${name} must use https:// (Telegram requirement); got "${value}"`);
+            return null;
+          }
+        } catch {
+          problems.push(`${name} is not a valid URL; got "${value}"`);
+          return null;
+        }
+        return value;
+      }
+      
       try {
         assertRpcEndpointUrl(value, name);
       } catch (err) {
