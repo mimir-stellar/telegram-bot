@@ -10,10 +10,18 @@ import { execSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { parse as parseDotenv } from "dotenv";
 
-import { EXIT_ERROR, EXIT_OK } from "./exitCodes.js";
+import {
+  CliUsageError,
+  EXIT_ERROR,
+  EXIT_OK,
+  EXIT_USAGE,
+  exitCodeForCliError,
+  formatCliError,
+  isDirectExecution,
+} from "./cli.js";
 import { LOG_FORMATS, Logger, type LogFormat } from "./logger.js";
 import { redactText, registerSecret } from "./redact.js";
 import { MOCK_BOT_TOKEN } from "./stellar/mock-constants.js";
@@ -537,7 +545,26 @@ export function formatCheckLine(check: CheckResult): string {
   return redactText(`${tag} ${check.message}`);
 }
 
+const DOCTOR_USAGE = "Usage: npm run doctor [-- --help]";
+
+export function parseDoctorArgs(argv: readonly string[]): { help: boolean } {
+  let help = false;
+  for (const arg of argv) {
+    if (arg === "--help" || arg === "-h") {
+      help = true;
+      continue;
+    }
+    throw new CliUsageError(`Unknown argument: ${arg}`, { usage: DOCTOR_USAGE });
+  }
+  return { help };
+}
+
 async function main(): Promise<void> {
+  const { help } = parseDoctorArgs(process.argv.slice(2));
+  if (help) {
+    console.log(DOCTOR_USAGE);
+    process.exit(EXIT_OK);
+  }
   const report = await runDoctor();
   for (const check of report.checks) {
     console.log(formatCheckLine(check));
@@ -545,10 +572,13 @@ async function main(): Promise<void> {
   process.exit(report.ok ? EXIT_OK : EXIT_ERROR);
 }
 
-const invokedPath = process.argv[1];
-if (invokedPath && import.meta.url === pathToFileURL(path.resolve(invokedPath)).href) {
+if (isDirectExecution(import.meta.url)) {
   main().catch((err: unknown) => {
+    if (err instanceof CliUsageError) {
+      console.error(formatCliError(err, "doctor"));
+      process.exit(EXIT_USAGE);
+    }
     console.error(`[doctor] unexpected error: ${err instanceof Error ? err.message : String(err)}`);
-    process.exit(EXIT_ERROR);
+    process.exit(exitCodeForCliError(err, EXIT_ERROR));
   });
 }

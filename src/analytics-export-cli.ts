@@ -16,7 +16,7 @@
  */
 
 import { stat, writeFile } from "node:fs/promises";
-import { pathToFileURL } from "node:url";
+import { isDirectExecution } from "./cli.js";
 import { parseArgs } from "node:util";
 
 import { buildAnalyticsSummary, serializeAnalyticsSummary } from "./stellar/analytics-export.js";
@@ -95,8 +95,7 @@ export async function runAnalyticsExportCli(
   }
 }
 
-const invokedPath = process.argv[1];
-if (invokedPath && import.meta.url === pathToFileURL(invokedPath).href) {
+if (isDirectExecution(import.meta.url)) {
   void runAnalyticsExportCli().then((code) => {
     if (code !== 0) process.exit(code);
   });

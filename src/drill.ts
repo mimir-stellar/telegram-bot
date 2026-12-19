@@ -21,7 +21,7 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { isDirectExecution } from "./cli.js";
 
 import { nativeToScVal, type rpc } from "@stellar/stellar-sdk";
 
@@ -1176,8 +1176,7 @@ Options:
 }
 
 // Only when executed directly via CLI
-const invokedPath = process.argv[1];
-if (invokedPath && import.meta.url === pathToFileURL(invokedPath).href) {
+if (isDirectExecution(import.meta.url)) {
   runIncidentDrillCli().catch((err: unknown) => {
     console.error(err instanceof Error ? err.message : String(err));
     process.exit(1);

@@ -24,6 +24,15 @@
  */
 
 import {
+  CliUsageError,
+  EXIT_ERROR,
+  EXIT_OK,
+  EXIT_USAGE,
+  isDirectExecution,
+  exitCodeForCliError,
+  formatCliError,
+} from "./cli.js";
+import {
   ConfigError,
   activeProfileName,
   configProvenance,
@@ -54,8 +63,7 @@ async function main(): Promise<void> {
 
   const parsed = parseMockCli(process.argv);
   if (!parsed.ok) {
-    console.error(`[dry-run] ${parsed.error}`);
-    process.exit(2);
+    throw new CliUsageError(parsed.error);
   }
   const { port, malformed, ...failures } = parsed.options;
 
@@ -102,7 +110,7 @@ async function main(): Promise<void> {
     void Promise.resolve(poller.stop())
       .catch(() => undefined)
       .then(() => Promise.allSettled([health.close(), mock.close()]))
-      .finally(() => process.exit(0));
+      .finally(() => process.exit(EXIT_OK));
   };
   process.once("SIGINT", () => shutdown("SIGINT"));
   process.once("SIGTERM", () => shutdown("SIGTERM"));
@@ -111,11 +119,17 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((err: unknown) => {
-  if (err instanceof ConfigError) {
-    console.error(`\n${err.message}\n`);
-    process.exit(1);
-  }
-  console.error(`[dry-run] startup failed: ${safeErrorMessage(err)}`);
-  process.exit(1);
-});
+if (isDirectExecution(import.meta.url)) {
+  main().catch((err: unknown) => {
+    if (err instanceof CliUsageError) {
+      console.error(formatCliError(err, "dry-run"));
+      process.exit(EXIT_USAGE);
+    }
+    if (err instanceof ConfigError) {
+      console.error(`\n${err.message}\n`);
+      process.exit(EXIT_ERROR);
+    }
+    console.error(`[dry-run] startup failed: ${safeErrorMessage(err)}`);
+    process.exit(exitCodeForCliError(err, EXIT_ERROR));
+  });
+}

@@ -51,7 +51,7 @@ import { mkdir, open, readFile, rename, truncate, unlink, writeFile } from "node
 import path from "node:path";
 import readline from "node:readline";
 import type { Writable } from "node:stream";
-import { pathToFileURL } from "node:url";
+import { isDirectExecution } from "../cli.js";
 
 import type { rpc } from "@stellar/stellar-sdk";
 
@@ -3421,8 +3421,7 @@ export async function runReplayCli(opts: {
 // other modules. The entrypoint file `src/replay-cli.ts` is the npm script
 // target; this file exposes `runReplayCli` for testing.
 
-const invokedPath = process.argv[1];
-if (invokedPath && import.meta.url === pathToFileURL(invokedPath).href) {
+if (isDirectExecution(import.meta.url)) {
   void runReplayCli().then(({ exitCode }) => {
     if (exitCode !== 0) process.exit(exitCode);
   }).catch((err: unknown) => {

@@ -1,6 +1,5 @@
 import { readFileSync } from "node:fs";
-import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { isDirectExecution } from "./cli.js";
 
 export interface ScanEvent {
   id: string;
@@ -230,7 +229,6 @@ export function main(argv: string[] = process.argv.slice(2)): number {
   return diffs.length === 0 ? 0 : 1;
 }
 
-const invokedPath = process.argv[1];
-if (invokedPath && import.meta.url === pathToFileURL(path.resolve(invokedPath)).href) {
+if (isDirectExecution(import.meta.url)) {
   process.exitCode = main();
 }

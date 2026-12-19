@@ -23,10 +23,10 @@
  * │      │                     │ API. Restarting will not help; the token   │
  * │      │                     │ must be replaced before restart.           │
  * ├──────┼─────────────────────┼────────────────────────────────────────────┤
- * │  4   │ EXIT_USAGE          │ CLI usage error: bad arguments, malformed  │
- * │      │                     │ base64, or invalid XDR passed to the       │
- * │      │                     │ offline decode CLI. Restarting will not    │
- * │      │                     │ help; fix the invocation or input.         │
+ * │  4   │ EXIT_USAGE          │ CLI usage error: bad arguments, unknown    │
+ * │      │                     │ flags, or malformed input passed to CLI    │
+ * │      │                     │ tools (src/cli.ts, mock-run, cursor-cli,   │
+ * │      │                     │ doctor-cli, etc.). Fix the invocation.     │
  * ├──────┼─────────────────────┼────────────────────────────────────────────┤
  * │  3   │ EXIT_RPC_PERSISTENT │ Persistent Stellar RPC failure: the        │
  * │      │                     │ consecutive-failure counter reached        │

@@ -9,8 +9,7 @@
  * Exits non-zero if the configuration fails to load.
  */
 
-import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { EXIT_ERROR, EXIT_OK, EXIT_USAGE, isDirectExecution } from "./cli.js";
 
 import {
   ConfigError,
@@ -21,7 +20,6 @@ import {
   type ConfigKeyProvenance,
   type ConfigSource,
 } from "./config.js";
-import { EXIT_ERROR, EXIT_OK } from "./exitCodes.js";
 import { REDACTED, redactText, redactUrl, registerSecrets } from "./redact.js";
 import { DEFAULT_MAX_RESPONSE_BYTES } from "./stellar/rpc-guard.js";
 
@@ -308,9 +306,21 @@ export function formatReportTable(report: ConfigCliReport): string {
 export async function runConfigCli(
   args: readonly string[] = process.argv.slice(2),
 ): Promise<number> {
-  const isJson = args.includes("--json");
+  let isJson = false;
+  let isHelp = false;
 
-  if (args.includes("--help") || args.includes("-h")) {
+  for (const arg of args) {
+    if (arg === "--json") {
+      isJson = true;
+    } else if (arg === "--help" || arg === "-h") {
+      isHelp = true;
+    } else {
+      console.error(`[config] Unknown argument: ${arg}\nUsage: node dist/config-cli.js [--json] [--help]`);
+      return EXIT_USAGE;
+    }
+  }
+
+  if (isHelp) {
     console.log(`Usage: node dist/config-cli.js [options]
 
 Inspect configuration settings, their provenance sources, and effective values.
@@ -350,8 +360,7 @@ Options:
   return EXIT_OK;
 }
 
-const invokedPath = process.argv[1];
-if (invokedPath && import.meta.url === pathToFileURL(path.resolve(invokedPath)).href) {
+if (isDirectExecution(import.meta.url)) {
   runConfigCli()
     .then((code) => {
       if (code !== EXIT_OK) process.exit(code);
