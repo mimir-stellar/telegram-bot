@@ -93,6 +93,7 @@ import { resolveRouteChatId } from "./notifications/notifier.js";
 import { InvalidDeliveryResultError } from "./notifications/notifier.js";
 import {
   acquireInstanceLock,
+  DEFAULT_LOCK_RENEW_INTERVAL_MS,
   InstanceLockError,
   type InstanceLockHandle,
 } from "./instanceLock.js";
@@ -4279,7 +4280,9 @@ export function createPoller(deps: PollerDeps) {
       // Configs built without a lock path keep it next to the cursor it guards.
       const lockFile = config.lockFile ?? path.join(path.dirname(config.cursorFile), "poller.lock");
       try {
-        instanceLock = await acquireInstanceLock(lockFile);
+        instanceLock = await acquireInstanceLock(lockFile, {
+          renewIntervalMs: DEFAULT_LOCK_RENEW_INTERVAL_MS,
+        });
         status.lockFile = instanceLock.path;
         status.lockPid = instanceLock.payload.pid;
         console.log(
