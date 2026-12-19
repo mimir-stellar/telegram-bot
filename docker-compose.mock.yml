@@ -1,7 +1,12 @@
 version: "3.9"
 
-# Local mock stack for demo purposes.
-# Usage: docker compose -f docker-compose.mock.yml up
+# Local mock stack for credential-free local runs and development demos.
+# Usage: docker compose -f docker-compose.mock.yml up --build
+#
+# Both services build from the `dev` Dockerfile stage, which keeps
+# devDependencies (including tsx) and the TypeScript source tree in the image.
+# The production `runner` stage omits them, so this compose file must not use
+# the default (runner) target.
 
 # The mock RPC and the bot share the same non-root UID/GID as the
 # production Dockerfile so the named volume for data/ is writable.
@@ -10,6 +15,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      target: dev
     image: mimir-mock-rpc:local
     environment:
       MIMIR_PROFILE: mock
@@ -32,6 +38,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      target: dev
     image: mimir-bot:local
     environment:
       MIMIR_PROFILE: mock
