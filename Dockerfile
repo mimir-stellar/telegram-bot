@@ -46,5 +46,6 @@ USER nodejs
 # Set environment variables for production
 ENV NODE_ENV=production
 
-# Start the application
-CMD ["npm", "start"]
+# Start the application directly with node (exec form, PID 1) so SIGTERM/SIGINT
+# reach dist/index.js without an npm wrapper process in between.
+CMD ["node", "dist/index.js"]

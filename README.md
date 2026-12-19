@@ -1126,6 +1126,27 @@ last completed cycle. The teardown after the flush is capped too —
 `SHUTDOWN_TIMEOUT_MS + 10000` ms, then the process exits `1` with the cursor
 file already written.
 
+### Container `SIGTERM` drain (`Dockerfile`)
+
+The production `Dockerfile` starts the notifier directly in exec form with
+`CMD ["node", "dist/index.js"]` rather than `npm start`. Running `node` as PID 1
+ensures `docker stop` / orchestrator `SIGTERM` signals are delivered directly to
+`dist/index.js` instead of being intercepted or dropped by an intermediate `npm`
+wrapper process:
+
+- **First `SIGTERM`**: `dist/index.js` marks readiness unhealthy
+  (`healthServer.beginShutdown()`), records a shutdown audit entry, drains the
+  in-flight poll cycle up to `SHUTDOWN_TIMEOUT_MS`, flushes cursor and audit
+  state, closes the health/metrics servers and Telegram long-poll, and exits
+  `0`.
+- **Container stop grace period**: set Docker's stop timeout (e.g.
+  `docker stop --time 25` or `stop_grace_period` in Compose) higher than
+  `SHUTDOWN_TIMEOUT_MS` (default `10000` ms) so the container runtime does not
+  send `SIGKILL` before the drain and cursor flush finish.
+- **Second `SIGTERM`**: if another `SIGTERM` arrives while the drain is still
+  in progress, the process exits immediately with code `143` without corrupting
+  the atomically-written cursor file.
+
 Where the drain is visible:
 
 | Where | Field |
