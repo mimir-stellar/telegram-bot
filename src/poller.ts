@@ -766,6 +766,18 @@ const STALE_CURSOR_LEDGER_LAG = 12_096;
  */
 const CONSECUTIVE_FAILURE_THRESHOLDS = [5, 10, 25, 50, 100];
 
+/**
+ * State-write steps inside cursor and counter persistence, exposed for
+ * deterministic crash/fault-injection testing via {@link PollerDeps.onStateWriteStep}.
+ */
+export type PollerStateWriteStep =
+  | "cursor_temp_write"
+  | "cursor_rename"
+  | "cursor_backup_copy"
+  | "cursor_metadata_write"
+  | "counters_temp_write"
+  | "counters_rename";
+
 export interface PollerDeps {
   config: BotConfig;
   server: rpc.Server;
@@ -811,6 +823,14 @@ export interface PollerDeps {
   onOrphanedJournalEntry?: (
     orphan: OrphanedJournalEntry,
   ) => OrphanDecision | Promise<OrphanDecision>;
+  /**
+   * Optional hook invoked immediately before each disk write step during cursor
+   * and counter persistence. Omitted in production (zero overhead); tests use
+   * it to inject faults or terminate the process at exact write boundaries.
+   */
+  onStateWriteStep?:
+    | ((step: PollerStateWriteStep, filePath: string) => void | Promise<void>)
+    | undefined;
   /**
    * Tuning for the rolling activity baseline. Defaults are production values;
    * tests can shrink the window to observe a comparison quickly.
@@ -2640,6 +2660,36 @@ export function createPoller(deps: PollerDeps) {
     );
   }
 
+  // Tracks event IDs whose sends succeeded in-memory but whose cursor commit
+  // has not yet been atomically renamed onto disk. Settling `sendJournal` only
+  // after `rename(cursor.tmp, cursor)` guarantees that a crash between send and
+  // cursor commit leaves the intent unresolved so restart recovery skips replay.
+  const pendingJournalDone = new Set<string>();
+
+  async function flushPendingJournalDone(): Promise<void> {
+    if (!sendJournal || pendingJournalDone.size === 0) return;
+    const ids = [...pendingJournalDone];
+    for (const id of ids) {
+      try {
+        await sendJournal.recordDone(id);
+        pendingJournalDone.delete(id);
+      } catch (err) {
+        console.error(
+          `[poller] send journal done failed for ${id}: ${safeErrorMessage(err)}`,
+        );
+      }
+    }
+  }
+
+  async function notifyStateWriteStep(
+    step: PollerStateWriteStep,
+    filePath: string,
+  ): Promise<void> {
+    if (deps.onStateWriteStep) {
+      await deps.onStateWriteStep(step, filePath);
+    }
+  }
+
   async function saveCounters(reason: "cycle" | "shutdown"): Promise<boolean> {
     if (!countersFile) return true;
     syncCounterSnapshots();
@@ -2660,7 +2710,9 @@ export function createPoller(deps: PollerDeps) {
     try {
       await mkdir(path.dirname(countersFile), { recursive: true });
       const tmp = `${countersFile}.tmp`;
+      await notifyStateWriteStep("counters_temp_write", tmp);
       await writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+      await notifyStateWriteStep("counters_rename", countersFile);
       await rename(tmp, countersFile);
       countersDirty = false;
       return true;
@@ -2926,12 +2978,18 @@ export function createPoller(deps: PollerDeps) {
       // Write-then-rename: a crash mid-write must not leave a truncated file
       // that sends the next start back to the beginning of the retained window.
       const tmp = `${config.cursorFile}.tmp`;
+      await notifyStateWriteStep("cursor_temp_write", tmp);
       await writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+      await notifyStateWriteStep("cursor_rename", config.cursorFile);
       await rename(tmp, config.cursorFile);
+      // Primary cursor is now durably committed on disk: settle any deferred
+      // send-journal `done` entries before proceeding to backup/metadata steps.
+      await flushPendingJournalDone();
       // Copy the committed file to the backup. `copyFile` is not atomic
       // cross-filesystem, but the backup is always at least one generation
       // older than the primary — a crash here leaves the primary intact.
       const backupFile = `${config.cursorFile}.bak`;
+      await notifyStateWriteStep("cursor_backup_copy", backupFile);
       await copyFile(config.cursorFile, backupFile);
       try {
         const meta: CursorBackupMetadata = {
@@ -2946,6 +3004,10 @@ export function createPoller(deps: PollerDeps) {
             ]),
           ),
         };
+        await notifyStateWriteStep(
+          "cursor_metadata_write",
+          cursorBackupMetadataPath(config.cursorFile),
+        );
         await writeBackupMetadata(config.cursorFile, meta);
       } catch (metaErr) {
         Logger.warn("poller", `[poller] could not persist backup metadata: ${errorMessage(metaErr)}`);
@@ -3317,13 +3379,9 @@ export function createPoller(deps: PollerDeps) {
       if (sendJournal && maybeSent.has(event.eventId)) {
         status.eventsSkipped += 1;
         skipped += 1;
-        try {
-          await sendJournal.recordDone(event.eventId);
-        } catch (err) {
-          console.error(
-            `[poller] send journal done failed for ${event.eventId}: ${safeErrorMessage(err)}`,
-          );
-        }
+        // Defer journal `done` until the cursor commit lands on disk so a
+        // crash during recovery still prevents replaying this event.
+        pendingJournalDone.add(event.eventId);
         continue;
       }
 
@@ -3386,13 +3444,10 @@ export function createPoller(deps: PollerDeps) {
           },
         );
         if (sendJournal) {
-          try {
-            await sendJournal.recordDone(event.eventId);
-          } catch (err) {
-            console.error(
-              `[poller] send journal done failed for ${event.eventId}: ${safeErrorMessage(err)}`,
-            );
-          }
+          // Defer journal `done` until `saveCursors` atomically renames the
+          // new cursor into place so a crash before cursor commit leaves the
+          // intent unresolved and prevents duplicate replay on restart.
+          pendingJournalDone.add(event.eventId);
         }
       } catch (err) {
         // All retries exhausted. The event still counts as failed and the cursor
