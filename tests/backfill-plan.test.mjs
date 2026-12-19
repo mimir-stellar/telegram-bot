@@ -5,6 +5,7 @@ import {
   planBackfill,
   describePlan,
   BackfillPlanError,
+  DEFAULT_MAX_BACKFILL_CHUNKS,
 } from "../dist/stellar/backfill-plan.js";
 
 function coveredCount(chunks) {
@@ -18,7 +19,7 @@ function assertContiguousAndNonOverlapping(chunks) {
     assert.strictEqual(
       cur.from,
       prev.to + 1,
-      `hunk ${i} must start immediately after chunk ${i - 1}`,
+      `chunk ${i} must start immediately after chunk ${i - 1}`,
     );
   }
 }
@@ -79,7 +80,7 @@ test("planBackfill produces a single chunk when the range fits in maxSpan", () =
 });
 
 test("planBackfill respects maxSpan of 1", () => {
-  const plan = planBackfill({ from: 1, to: 5, oldest: 0, latest: 10, maxSpan: 1 });
+  const plan = planBackfill({ from: 1, to: 5, oldest: 1, latest: 10, maxSpan: 1 });
 
   assert.strictEqual(plan.chunks.length, 5);
   for (const chunk of plan.chunks) {
@@ -90,7 +91,7 @@ test("planBackfill respects maxSpan of 1", () => {
 
 test("planBackfill throws a typed error for from > to", () => {
   assert.throws(
-    () => planBackfill({ from: 10, to: 5, oldest: 0, latest: 100, maxSpan: 10 }),
+    () => planBackfill({ from: 10, to: 5, oldest: 1, latest: 100, maxSpan: 10 }),
     (err) => {
       assert.ok(err instanceof BackfillPlanError);
       assert.strictEqual(err.code, "INVALID_RANGE");
@@ -99,29 +100,129 @@ test("planBackfill throws a typed error for from > to", () => {
   );
 });
 
-test("planBackfill throws a typed error for negative input", () => {
+test("planBackfill rejects ledger 0 and negative inputs (aligned with validateLedgerRange)", () => {
+  for (const from of [0, -1]) {
+    assert.throws(
+      () => planBackfill({ from, to: 10, oldest: 1, latest: 100, maxSpan: 10 }),
+      (err) => {
+        assert.ok(err instanceof BackfillPlanError);
+        assert.strictEqual(err.code, "INVALID_RANGE");
+        return true;
+      },
+    );
+  }
+  for (const oldest of [0, -5]) {
+    assert.throws(
+      () => planBackfill({ from: 1, to: 10, oldest, latest: 100, maxSpan: 10 }),
+      (err) => {
+        assert.ok(err instanceof BackfillPlanError);
+        assert.strictEqual(err.code, "INVALID_BOUNDS");
+        return true;
+      },
+    );
+  }
+});
+
+test("planBackfill rejects unsafe integers across from, to, oldest, latest, maxSpan, and maxChunks", () => {
+  const unsafe = Number.MAX_SAFE_INTEGER + 1;
+
   assert.throws(
-    () => planBackfill({ from: -1, to: 10, oldest: 0, latest: 100, maxSpan: 10 }),
+    () => planBackfill({ from: unsafe, to: unsafe, oldest: 1, latest: 10, maxSpan: 10 }),
+    (err) => err instanceof BackfillPlanError && err.code === "INVALID_RANGE",
+  );
+  assert.throws(
+    () => planBackfill({ from: 1, to: unsafe, oldest: 1, latest: 10, maxSpan: 10 }),
+    (err) => err instanceof BackfillPlanError && err.code === "INVALID_RANGE",
+  );
+  assert.throws(
+    () => planBackfill({ from: 1, to: 10, oldest: unsafe, latest: unsafe, maxSpan: 10 }),
+    (err) => err instanceof BackfillPlanError && err.code === "INVALID_BOUNDS",
+  );
+  assert.throws(
+    () => planBackfill({ from: 1, to: 10, oldest: 1, latest: unsafe, maxSpan: 10 }),
+    (err) => err instanceof BackfillPlanError && err.code === "INVALID_BOUNDS",
+  );
+  assert.throws(
+    () => planBackfill({ from: 1, to: 10, oldest: 1, latest: 10, maxSpan: unsafe }),
+    (err) => err instanceof BackfillPlanError && err.code === "INVALID_MAX_SPAN",
+  );
+  for (const badMaxChunks of [0, -1, 1.5, Number.NaN, unsafe]) {
+    assert.throws(
+      () => planBackfill({ from: 1, to: 10, oldest: 1, latest: 10, maxSpan: 1, maxChunks: badMaxChunks }),
+      (err) => err instanceof BackfillPlanError && err.code === "INVALID_MAX_CHUNKS",
+    );
+  }
+});
+
+test("planBackfill enforces maxChunks ceiling without allocating oversized plans", () => {
+  // Exact boundary succeeds.
+  const exact = planBackfill({
+    from: 1,
+    to: 10,
+    oldest: 1,
+    latest: 10,
+    maxSpan: 2,
+    maxChunks: 5,
+  });
+  assert.strictEqual(exact.chunks.length, 5);
+
+  // One over the ceiling fails immediately with MAX_CHUNKS_EXCEEDED.
+  assert.throws(
+    () =>
+      planBackfill({
+        from: 1,
+        to: 11,
+        oldest: 1,
+        latest: 11,
+        maxSpan: 2,
+        maxChunks: 5,
+      }),
     (err) => {
       assert.ok(err instanceof BackfillPlanError);
-      assert.strictEqual(err.code, "INVALID_RANGE");
+      assert.strictEqual(err.code, "MAX_CHUNKS_EXCEEDED");
+      assert.match(err.message, /exceeding maxChunks=5/);
       return true;
     },
   );
+
+  // Huge range near MAX_SAFE_INTEGER fails instantaneously against DEFAULT_MAX_BACKFILL_CHUNKS.
   assert.throws(
-    () => planBackfill({ from: 0, to: 10, oldest: -5, latest: 100, maxSpan: 10 }),
+    () =>
+      planBackfill({
+        from: 1,
+        to: Number.MAX_SAFE_INTEGER,
+        oldest: 1,
+        latest: Number.MAX_SAFE_INTEGER,
+        maxSpan: 1,
+      }),
     (err) => {
       assert.ok(err instanceof BackfillPlanError);
-      assert.strictEqual(err.code, "INVALID_BOUNDS");
+      assert.strictEqual(err.code, "MAX_CHUNKS_EXCEEDED");
+      assert.match(err.message, new RegExp(`maxChunks=${DEFAULT_MAX_BACKFILL_CHUNKS}`));
       return true;
     },
   );
+
+  // Safe near-MAX_SAFE_INTEGER range within chunk ceiling succeeds without float drift.
+  const highEnd = planBackfill({
+    from: Number.MAX_SAFE_INTEGER - 4,
+    to: Number.MAX_SAFE_INTEGER,
+    oldest: Number.MAX_SAFE_INTEGER - 10,
+    latest: Number.MAX_SAFE_INTEGER,
+    maxSpan: 2,
+    maxChunks: 5,
+  });
+  assert.deepStrictEqual(highEnd.chunks, [
+    { from: Number.MAX_SAFE_INTEGER - 4, to: Number.MAX_SAFE_INTEGER - 3, count: 2 },
+    { from: Number.MAX_SAFE_INTEGER - 2, to: Number.MAX_SAFE_INTEGER - 1, count: 2 },
+    { from: Number.MAX_SAFE_INTEGER, to: Number.MAX_SAFE_INTEGER, count: 1 },
+  ]);
 });
 
 test("planBackfill throws a typed error for invalid maxSpan", () => {
   for (const maxSpan of [0, -1, 1.5, NaN]) {
     assert.throws(
-      () => planBackfill({ from: 0, to: 10, oldest: 0, latest: 100, maxSpan: maxSpan }),
+      () => planBackfill({ from: 1, to: 10, oldest: 1, latest: 100, maxSpan }),
       (err) => {
         assert.ok(err instanceof BackfillPlanError);
         assert.strictEqual(err.code, "INVALID_MAX_SPAN");
@@ -132,7 +233,7 @@ test("planBackfill throws a typed error for invalid maxSpan", () => {
 });
 
 test("planBackfill handles a single-ledger range", () => {
-  const plan = planBackfill({ from: 7, to: 7, oldest: 0, latest: 10, maxSpan: 10 });
+  const plan = planBackfill({ from: 7, to: 7, oldest: 1, latest: 10, maxSpan: 10 });
 
   assert.deepStrictEqual(plan.chunks, [{ from: 7, to: 7, count: 1 }]);
 });
@@ -151,9 +252,9 @@ test("describePlan summarizes chunks and unreachable ranges", () => {
 // non-overlapping chunks that cover exactly the reachable range.
 test("planBackfill property: coverage and contiguity", () => {
   for (let i = 0; i < 200; i++) {
-    const from = Math.floor(Math.random() * 1000);
+    const from = 1 + Math.floor(Math.random() * 1000);
     const to = from + Math.floor(Math.random() * 1000);
-    const oldest = Math.floor(Math.random() * 1000);
+    const oldest = 1 + Math.floor(Math.random() * 1000);
     const latest = oldest + Math.floor(Math.random() * 1000);
     const maxSpan = 1 + Math.floor(Math.random() * 50);
 

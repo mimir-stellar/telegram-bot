@@ -1,14 +1,28 @@
+import { validateLedgerRange } from "./ledger-range.js";
+
+/**
+ * Default upper bound on the number of chunks a single backfill plan may emit.
+ * Prevents unbounded memory growth when a wide range is combined with a small
+ * `maxSpan` (e.g. millions of ledgers with `maxSpan: 1`).
+ */
+export const DEFAULT_MAX_BACKFILL_CHUNKS = 10_000;
+
 export interface BackfillPlanInput {
-  /** Inclusive start ledger of the requested range. */
+  /** Inclusive start ledger of the requested range (safe integer >= 1). */
   from: number;
-  /** Inclusive end ledger of the requested range. */
+  /** Inclusive end ledger of the requested range (safe integer >= 1). */
   to: number;
-  /** Oldest ledger retained by the RPC (inclusive). */
+  /** Oldest ledger retained by the RPC (inclusive, safe integer >= 1). */
   oldest: number;
-  /** Latest ledger available from the RPC (inclusive). */
+  /** Latest ledger available from the RPC (inclusive, safe integer >= 1). */
   latest: number;
-  /** Maximum number of ledgers per RPC page (chunk size). */
+  /** Maximum number of ledgers per RPC page (positive safe integer). */
   maxSpan: number;
+  /**
+   * Maximum chunks allowed in the returned plan (positive safe integer).
+   * Defaults to {@link DEFAULT_MAX_BACKFILL_CHUNKS} (`10_000`).
+   */
+  maxChunks?: number;
 }
 
 export interface LedgerChunk {
@@ -47,7 +61,9 @@ export interface BackfillPlan {
 export type BackfillPlanErrorCode =
   | "INVALID_RANGE"
   | "INVALID_BOUNDS"
-  | "INVALID_MAX_SPAN";
+  | "INVALID_MAX_SPAN"
+  | "INVALID_MAX_CHUNKS"
+  | "MAX_CHUNKS_EXCEEDED";
 
 export class BackfillPlanError extends Error {
   readonly code: BackfillPlanErrorCode;
@@ -59,13 +75,34 @@ export class BackfillPlanError extends Error {
   }
 }
 
-function isInteger(value: unknown): value is number {
-  return typeof value === "number" && Number.isInteger(value);
+function isSafePositiveInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
+}
+
+function assertValidLedgerBounds(
+  firstLedger: number,
+  lastLedger: number,
+  code: "INVALID_RANGE" | "INVALID_BOUNDS",
+  names: [string, string],
+): void {
+  try {
+    validateLedgerRange({ firstLedger, lastLedger });
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new BackfillPlanError(
+      code,
+      `\`${names[0]}\` and \`${names[1]}\` must be safe integers >= 1 with ${names[0]} <= ${names[1]} ` +
+        `(got ${names[0]}=${firstLedger}, ${names[1]}=${lastLedger}): ${detail}`,
+    );
+  }
 }
 
 /**
  * Split a requested ledger range into RPC-safe chunks that respect the
- * retained ledger window and the maximum page span.
+ * retained ledger window, safe-integer ledger bounds (aligned with
+ * {@link validateLedgerRange}, where ledger sequence numbers start at 1),
+ * the maximum page span, and a ceiling on emitted chunks (`maxChunks`,
+ * defaulting to {@link DEFAULT_MAX_BACKFILL_CHUNKS}).
  *
  * Ranges older than `oldest` are reported as unreachable rather than
  * silently clamped. Ranges above `latest` are clamped to `latest` since
@@ -73,49 +110,22 @@ function isInteger(value: unknown): value is number {
  */
 export function planBackfill(input: BackfillPlanInput): BackfillPlan {
   const { from, to, oldest, latest, maxSpan } = input;
+  const maxChunks = input.maxChunks ?? DEFAULT_MAX_BACKFILL_CHUNKS;
 
-  if (!isInteger(from) || !isInteger(to)) {
-    throw new BackfillPlanError(
-      "INVALID_RANGE",
-      `\`from\` and \`to\` must be integers (got from=${from}, to=${to})`,
-    );
-  }
-  if (from < 0 || to < 0) {
-    throw new BackfillPlanError(
-      "INVALID_RANGE",
-      `\`from\` and \`to\` must be non-negative (got from=${from}, to=${to})`,
-    );
-  }
-  if (from > to) {
-    throw new BackfillPlanError(
-      "INVALID_RANGE",
-      `\`from\` (${from}) must be less than or equal to \`to\` (${to})`,
-    );
-  }
+  assertValidLedgerBounds(from, to, "INVALID_RANGE", ["from", "to"]);
+  assertValidLedgerBounds(oldest, latest, "INVALID_BOUNDS", ["oldest", "latest"]);
 
-  if (!isInteger(oldest) || !isInteger(latest)) {
-    throw new BackfillPlanError(
-      "INVALID_BOUNDS",
-      `\`oldest\` and \`latest\` must be integers (got oldest=${oldest}, latest=${latest})`,
-    );
-  }
-  if (oldest < 0 || latest < 0) {
-    throw new BackfillPlanError(
-      "INVALID_BOUNDS",
-      `\`oldest\` and \`latest\` must be non-negative (got oldest=${oldest}, latest=${latest})`,
-    );
-  }
-  if (oldest > latest) {
-    throw new BackfillPlanError(
-      "INVALID_BOUNDS",
-      `\`oldest\` (${oldest}) must be less than or equal to \`latest\` (${latest})`,
-    );
-  }
-
-  if (!isInteger(maxSpan) || maxSpan < 1) {
+  if (!isSafePositiveInteger(maxSpan)) {
     throw new BackfillPlanError(
       "INVALID_MAX_SPAN",
-      `\`maxSpan\` must be a positive integer (got ${maxSpan})`,
+      `\`maxSpan\` must be a positive safe integer (got ${maxSpan})`,
+    );
+  }
+
+  if (!isSafePositiveInteger(maxChunks)) {
+    throw new BackfillPlanError(
+      "INVALID_MAX_CHUNKS",
+      `\`maxChunks\` must be a positive safe integer (got ${maxChunks})`,
     );
   }
 
@@ -146,10 +156,30 @@ export function planBackfill(input: BackfillPlanInput): BackfillPlan {
     };
   }
 
+  // Check chunk count with exact BigInt math before allocating any chunks.
+  const reachableFromBig = BigInt(reachableFrom);
+  const reachableToBig = BigInt(reachableTo);
+  const maxSpanBig = BigInt(maxSpan);
+  const reachableLedgers = reachableToBig - reachableFromBig + 1n;
+  const requiredChunks = (reachableLedgers + maxSpanBig - 1n) / maxSpanBig;
+
+  if (requiredChunks > BigInt(maxChunks)) {
+    throw new BackfillPlanError(
+      "MAX_CHUNKS_EXCEEDED",
+      `backfill plan for ledgers ${reachableFrom}..${reachableTo} with maxSpan=${maxSpan} ` +
+        `requires ${requiredChunks.toString()} chunk(s), exceeding maxChunks=${maxChunks}`,
+    );
+  }
+
   const chunks: LedgerChunk[] = [];
-  for (let cursor = reachableFrom; cursor <= reachableTo; cursor += maxSpan) {
-    const chunkTo = Math.min(cursor + maxSpan - 1, reachableTo);
-    chunks.push({ from: cursor, to: chunkTo, count: chunkTo - cursor + 1 });
+  for (let cursor = reachableFromBig; cursor <= reachableToBig; cursor += maxSpanBig) {
+    const chunkEnd = cursor + maxSpanBig - 1n;
+    const chunkToBig = chunkEnd < reachableToBig ? chunkEnd : reachableToBig;
+    chunks.push({
+      from: Number(cursor),
+      to: Number(chunkToBig),
+      count: Number(chunkToBig - cursor + 1n),
+    });
   }
 
   return {
