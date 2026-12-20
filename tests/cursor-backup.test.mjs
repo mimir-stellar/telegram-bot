@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -30,6 +30,8 @@ async function exists(filePath) {
   }
 }
 
+
+
 test("backup preserves a validated cursor and refuses overwrite by default", async () => {
   await withTempDir(async (directory) => {
     const cursorFile = path.join(directory, "cursor.json");
@@ -44,6 +46,55 @@ test("backup preserves a validated cursor and refuses overwrite by default", asy
     await backupCursor({ cursorFile, backupFile });
     assert.equal(await readFile(backupFile, "utf8"), raw);
     await assert.rejects(backupCursor({ cursorFile, backupFile }), /already exists/);
+  });
+});
+
+test("backup writes through a temp file and renames, leaving no temp artifacts", async () => {
+  await withTempDir(async (directory) => {
+    const cursorFile = path.join(directory, "cursor.json");
+    const backupFile = path.join(directory, "backup.json");
+    const raw = `${JSON.stringify({
+      version: 1,
+      updatedAt: "2026-09-29T00:00:00.000Z",
+      targets: { market: { cursor: "opaque-cursor", lastEventLedger: 42 } },
+    }, null, 2)}\n`;
+    await writeFile(cursorFile, raw);
+
+    await backupCursor({ cursorFile, backupFile });
+    assert.equal(await readFile(backupFile, "utf8"), raw);
+
+    const entries = await readdir(directory);
+    const tempArtifacts = entries.filter((name) => name !== "cursor.json" && name !== "backup.json");
+    assert.deepEqual(tempArtifacts, []);
+  });
+});
+
+test("backup leaves no truncated destination when rename fails", async () => {
+  await withTempDir(async (directory) => {
+    const cursorFile = path.join(directory, "cursor.json");
+    const backupFile = path.join(directory, "backup.json");
+    const raw = `${JSON.stringify({
+      version: 1,
+      updatedAt: "2026-09-29T00:00:00.000Z",
+      targets: { market: { cursor: "opaque-cursor", lastEventLedger: 42 } },
+    }, null, 2)}\n`;
+    await writeFile(cursorFile, raw);
+
+    await assert.rejects(
+      backupCursor({
+        cursorFile,
+        backupFile,
+        onBeforeRename: async () => {
+          throw new Error("simulated crash before rename");
+        },
+      }),
+      /simulated crash before rename/,
+    );
+
+    assert.equal(await exists(backupFile), false);
+    const entries = await readdir(directory);
+    const tempArtifacts = entries.filter((name) => name !== "cursor.json");
+    assert.deepEqual(tempArtifacts, []);
   });
 });
 
