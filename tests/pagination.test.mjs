@@ -2,12 +2,17 @@
 // Ported from Jest (#593) to node:test, which is what `npm test` runs.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   paginate,
   encodePaginationCallback,
   parsePaginationCallback,
   pageKeyboard,
 } from "../dist/notifications/pagination.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 /** Helper to extract callback data from InlineKeyboard buttons */
 function getButtonData(keyboard) {
@@ -43,6 +48,8 @@ describe("parsePaginationCallback", () => {
     assert.equal(parsePaginationCallback("invalid"), null);
     assert.equal(parsePaginationCallback("pg:v2:claims:0"), null); // wrong version
     assert.equal(parsePaginationCallback("pg:v1:claims:-1"), null); // negative page
+    assert.equal(parsePaginationCallback("pg:v1::0"), null); // empty kind
+    assert.equal(parsePaginationCallback("pg:v1:claims:"), null); // empty page
   });
   it("rejects overly long payloads", () => {
     const long = "pg:" + "v1:" + "x".repeat(100) + ":0";
@@ -70,5 +77,14 @@ describe("pageKeyboard", () => {
       encodePaginationCallback(kind, 0),
       encodePaginationCallback(kind, 2),
     ]);
+  });
+});
+
+describe("pagination module source", () => {
+  it("resolves from TypeScript source without a hand-maintained JS copy", () => {
+    const tsPath = path.resolve(__dirname, "../src/notifications/pagination.ts");
+    const jsPath = path.resolve(__dirname, "../src/notifications/pagination.js");
+    assert.equal(existsSync(tsPath), true);
+    assert.equal(existsSync(jsPath), false);
   });
 });

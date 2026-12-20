@@ -204,6 +204,21 @@ export function filtersMessage(config: FiltersConfig = {}): string {
     lines.push(`· Per\\-chat routes: none \\(using global default, ${globalPreview}\\)`);
   }
 
+  // Digest Scheduling (per chat)
+  const digestEntries = Object.entries(digestPreferences);
+  if (digestEntries.length > 0) {
+    lines.push("");
+    lines.push("*Digest Schedule*");
+    for (const [chatId, pref] of digestEntries) {
+      const error = validateDigestInterval(pref.intervalMinutes);
+      const label = error
+        ? `invalid \\(${escapeMd(error)}\\)`
+        : `every ${pref.intervalMinutes} min`;
+      lines.push(`· \`${escapeMd(redactChatId(chatId))}\`: ${label}`);
+    }
+    lines.push("· Critical notifications are delivered immediately and are not batched");
+  }
+
   return lines.join("\n");
 }
 

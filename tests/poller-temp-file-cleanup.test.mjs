@@ -77,7 +77,10 @@ test("follow store write removes its temp sibling when rename fails", async () =
       },
     });
 
-    assert.throws(() => store.follow("chat:1", "market:abc"), /EIO: simulated rename failure/);
+    await assert.rejects(
+      () => store.follow("chat:1", "market:abc"),
+      /EIO: simulated rename failure/,
+    );
     assert.deepEqual(await readdir(dir.root), [], "failed store write must leave no .tmp sibling");
   }, "mimir-follow-temp-");
 });

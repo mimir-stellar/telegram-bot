@@ -167,7 +167,7 @@ async function tmpDir(t) {
     // releases the files so cleanup on Windows does not hit ENOTEMPTY.
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        await rm(dir, { recursive: true, force: true });
+        await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
         return;
       } catch {
         await sleep(200);

@@ -74,9 +74,12 @@ test("operator-only commands are exactly audit, pause, and resume", () => {
   assert.deepEqual(operatorCommands.sort(), ["audit", "pause", "resume"].sort());
 });
 
-test("allowlist-gated commands are exactly status, contracts, health, preview, and stats", () => {
+test("allowlist-gated commands are exactly menu, status, events, contracts, health, preview, categories, and stats", () => {
   const gatedCommands = COMMANDS.filter(isAllowlistGated).map((c) => c.command);
-  assert.deepEqual(gatedCommands.sort(), ["contracts", "health", "preview", "stats", "status"].sort());
+  assert.deepEqual(
+    gatedCommands.sort(),
+    ["categories", "contracts", "events", "health", "menu", "preview", "stats", "status"].sort(),
+  );
 });
 
 test("--check exits non-zero when the target file does not exist", () => {

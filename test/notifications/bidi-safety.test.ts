@@ -67,12 +67,9 @@ describe("formatNotificationExport bidi safety (#920)", () => {
     );
     assert.ok(out);
     assert.match(out, /1\.2345678 USDC/);
-    // The isolate wraps the amount but the amount itself is unchanged.
-    assert.ok(out.includes("\u2068"), "amount should be isolated with FSI");
-    assert.ok(out.includes("\u2069"), "isolate should be closed with PDI");
-    // No bidi controls other than the FSI/PDI we added.
-    const rest = out.replace(/[\u2068\u2069]/g, "");
-    assert.doesNotMatch(rest, BIDI_ANY);
+    // Plain text carries no isolate (format.ts plainUsdc: the FSI/PDI belongs on
+    // the Markdown and HTML paths), so it must contain no bidi controls at all.
+    assert.doesNotMatch(out, BIDI_ANY);
   });
 
   it("strips untrusted U+202E around an amount so the digits do not reorder", () => {
@@ -88,7 +85,8 @@ describe("formatNotificationExport bidi safety (#920)", () => {
     );
     assert.ok(out);
     assert.doesNotMatch(out, /\u202E/);
-    assert.match(out, /Category: a b|Category: ab/);
+    // The category label is prefixed by its icon (category-icons).
+    assert.match(out, /Category: (?:\S+ )?(?:a b|ab)\n/);
   });
 
   it("html renderer also sanitizes user fields and isolates amounts", () => {

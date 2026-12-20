@@ -332,7 +332,103 @@ export function getSchemaDigest(
   return computeSchemaDigest(schemas, version);
 }
 
-/** Parse / Validation Error with character position. */
+/**
+ * Known non-payload metadata fields that may appear in event-less filter expressions.
+ */
+const METADATA_FIELD_SCHEMAS: Record<string, FieldDefinition> = {
+  ledger: { type: "number" },
+};
+
+/**
+ * Unified field lookup across all event payload schemas and metadata fields,
+ * used when a filter expression omits the event name.
+ */
+const GLOBAL_FIELD_SCHEMAS: Record<string, FieldDefinition> = (() => {
+  const combined: Record<string, FieldDefinition> = { ...METADATA_FIELD_SCHEMAS };
+  for (const schema of Object.values(EVENT_PAYLOAD_SCHEMAS)) {
+    for (const [field, def] of Object.entries(schema)) {
+      if (!(field in combined)) {
+        combined[field] = def;
+      }
+    }
+  }
+  return combined;
+})();
+
+function getFieldDefinition(eventName: string | undefined, field: string): FieldDefinition | undefined {
+  if (eventName) {
+    return EVENT_PAYLOAD_SCHEMAS[eventName]?.[field];
+  }
+  return GLOBAL_FIELD_SCHEMAS[field];
+}
+
+/** Maximum allowed non-EOF tokens in a single filter expression before parsing. */
+export const MAX_FILTER_TOKENS = 100;
+
+/** Maximum allowed nesting depth for parentheses in filter expressions. */
+export const MAX_FILTER_DEPTH = 10;
+
+/** 0-based character span [start, end) in the original filter input. */
+export interface SourceRange {
+  start: number;
+  end: number;
+}
+
+/** Stable machine-readable error codes for filter expression validation. */
+export type FilterErrorCode =
+  | "FILTER_SYNTAX_ERROR"
+  | "FILTER_UNKNOWN_EVENT"
+  | "FILTER_UNKNOWN_FIELD"
+  | "FILTER_TYPE_MISMATCH"
+  | "FILTER_OPERATOR_NOT_SUPPORTED"
+  | "FILTER_USDC_PRECISION"
+  | "FILTER_TOKEN_LIMIT"
+  | "FILTER_DEPTH_LIMIT";
+
+function boundedTokenLabel(text: string, maxLen = 32): string {
+  if (text.length <= maxLen) return text;
+  return `${text.slice(0, maxLen - 1)}…`;
+}
+
+/** Error thrown when a filter expression exceeds the maximum allowed token count. */
+export class FilterTokenLimitError extends Error {
+  public readonly code = "FILTER_TOKEN_LIMIT" as const;
+  public readonly count: number;
+  public readonly limit: number;
+  public readonly range: SourceRange;
+
+  constructor(
+    count: number,
+    limit: number = MAX_FILTER_TOKENS,
+    range: SourceRange = { start: 0, end: 0 },
+  ) {
+    super(`Filter expression exceeds maximum token limit of ${limit} (got ${count})`);
+    this.name = "FilterTokenLimitError";
+    this.count = count;
+    this.limit = limit;
+    this.range = range;
+  }
+}
+
+/** Error thrown when a filter expression exceeds the maximum allowed nesting depth. */
+export class FilterDepthLimitError extends Error {
+  public readonly code = "FILTER_DEPTH_LIMIT" as const;
+  public readonly depth: number;
+  public readonly limit: number;
+  public readonly position: number;
+  public readonly range: SourceRange;
+
+  constructor(depth: number, limit: number = MAX_FILTER_DEPTH, position = 0) {
+    super(`At character ${position}: Filter expression exceeds maximum nesting depth of ${limit} (depth ${depth})`);
+    this.name = "FilterDepthLimitError";
+    this.depth = depth;
+    this.limit = limit;
+    this.position = position;
+    this.range = { start: position, end: position + 1 };
+  }
+}
+
+/** Parse / Validation Error with character position, source range, and machine-readable code. */
 export class FilterParseError extends Error {
   public readonly position: number;
   public readonly range: SourceRange;
@@ -412,7 +508,7 @@ export interface CompiledFilterRule extends FilterRule {
   ) => boolean;
 }
 
-export interface CompileFilterOptions {
+export interface CompileFilterOptions extends FilterParserOptions {
   /** Target schema version to compile against. Defaults to FILTER_SCHEMA_VERSION (1). */
   schemaVersion?: number | string;
   /** Schema registry to validate against and fingerprint. Defaults to EVENT_PAYLOAD_SCHEMAS. */
@@ -656,12 +752,12 @@ class Lexer {
 }
 
 /** Convert a decimal string to 7-decimal atomic bigint. */
-export function parseUsdcStringToUnits(numStr: string, pos = 0): bigint {
+export function parseUsdcStringToUnits(numStr: string, pos = 0, end?: number): bigint {
   const trimmed = numStr.trim();
   const parts = trimmed.split(".");
   if (parts.length === 2 && (parts[1]?.length ?? 0) > 7) {
     throw new FilterParseError(
-      `USDC amount "${trimmed}" exceeds maximum precision of 7 decimals`,
+      `USDC amount "${boundedTokenLabel(trimmed)}" exceeds maximum precision of 7 decimals`,
       pos,
       end ?? pos + numStr.length,
       "FILTER_USDC_PRECISION",
@@ -672,7 +768,7 @@ export function parseUsdcStringToUnits(numStr: string, pos = 0): bigint {
     return parseUsdcThreshold(trimmed);
   } catch (err) {
     if (err instanceof InvalidThresholdError) {
-      throw new FilterParseError(err.message, pos);
+      throw new FilterParseError(err.message, pos, end ?? pos + numStr.length, "FILTER_TYPE_MISMATCH");
     }
     throw err;
   }
@@ -692,6 +788,8 @@ export interface FilterParserOptions {
    * Defaults to {@link MAX_FILTER_DEPTH} (10).
    */
   maxDepth?: number;
+  /** Schema registry for event-name and field validation. Defaults to EVENT_PAYLOAD_SCHEMAS. */
+  schemas?: Record<string, Record<string, FieldDefinition>>;
 }
 
 /**
@@ -724,15 +822,22 @@ export function countFilterTokens(input: string, maxTokens: number = MAX_FILTER_
 export class FilterParser {
   private lexer: Lexer;
   private currentToken: Token;
-  private schemas: Record<string, Record<string, FieldDefinition>>;
+  private tokenCount = 0;
+  private currentDepth = 0;
+  private readonly maxTokens: number;
+  private readonly maxDepth: number;
+  private readonly schemas: Record<string, Record<string, FieldDefinition>>;
 
-  constructor(
-    input: string,
-    schemas: Record<string, Record<string, FieldDefinition>> = EVENT_PAYLOAD_SCHEMAS,
-  ) {
+  constructor(input: string, options?: FilterParserOptions) {
+    this.maxTokens = options?.maxTokens ?? MAX_FILTER_TOKENS;
+    this.maxDepth = options?.maxDepth ?? MAX_FILTER_DEPTH;
+    this.schemas = options?.schemas ?? EVENT_PAYLOAD_SCHEMAS;
+
+    // Bound token count upfront to reject excessive tokens and avoid deep recursion/allocation spikes
+    countFilterTokens(input, this.maxTokens);
+
     this.lexer = new Lexer(input);
-    this.currentToken = this.lexer.nextToken();
-    this.schemas = schemas;
+    this.currentToken = this.advance();
   }
 
   private advance(): Token {
@@ -763,7 +868,12 @@ export class FilterParser {
 
       // Check if event name is known if schemas are defined
       if (this.schemas && !(eventName in this.schemas)) {
-        throw new FilterParseError(`Unknown event name "${eventName}"`, eventNamePos);
+        throw new FilterParseError(
+          `Unknown event name "${boundedTokenLabel(eventName)}"`,
+          eventNamePos,
+          eventNameEnd,
+          "FILTER_UNKNOWN_EVENT",
+        );
       }
     }
 
@@ -796,8 +906,8 @@ export class FilterParser {
       );
     }
 
-    // Validate fields against schema if eventName is specified
-    if (condition && eventName) {
+    // Validate fields and unit compatibility against schema
+    if (condition) {
       validateConditionAgainstSchema(condition, eventName, this.schemas);
     }
 
@@ -941,94 +1051,71 @@ export class FilterParser {
   }
 }
 
-/** Validate fields and types in condition against the given event payload schema. */
-export function validateConditionAgainstSchema(
-  condition: ExprNode,
-  eventName: string,
-  schemas: Record<string, Record<string, FieldDefinition>> = EVENT_PAYLOAD_SCHEMAS,
+/** Validate a single comparison node against its resolved FieldDefinition. */
+function validateComparisonField(
+  node: Extract<ExprNode, { type: "comparison" }>,
+  fieldDef: FieldDefinition,
 ): void {
-  const schema = schemas[eventName];
-  if (!schema) return;
-  const currentSchema = schema;
+  switch (fieldDef.type) {
+    case "string":
+      if (node.value.kind !== "string") {
+        throw new FilterParseError(
+          `Field "${node.field}" is a string, but got ${node.value.kind} literal`,
+          node.valuePos,
+          node.valueEnd,
+          "FILTER_TYPE_MISMATCH",
+        );
+      }
+      if (node.op !== "==" && node.op !== "!=") {
+        throw new FilterParseError(
+          `Operator "${node.op}" cannot be used on string field "${node.field}" (only == and != are supported)`,
+          node.opPos,
+          node.opEnd,
+          "FILTER_OPERATOR_NOT_SUPPORTED",
+        );
+      }
+      break;
 
     case "boolean":
       if (node.value.kind !== "boolean") {
         throw new FilterParseError(
           `Field "${node.field}" is a boolean, but got ${node.value.kind} literal`,
           node.valuePos,
+          node.valueEnd,
+          "FILTER_TYPE_MISMATCH",
         );
       }
       if (node.op !== "==" && node.op !== "!=") {
         throw new FilterParseError(
           `Operator "${node.op}" cannot be used on boolean field "${node.field}"`,
-          node.fieldPos,
+          node.opPos,
+          node.opEnd,
+          "FILTER_OPERATOR_NOT_SUPPORTED",
         );
       }
       break;
 
-    const fieldDef = currentSchema[node.field];
-    if (!fieldDef) {
-      throw new FilterParseError(
-        `Unknown field "${boundedTokenLabel(node.field)}" for event "${eventName}"`,
-        node.fieldPos,
-        node.fieldEnd,
-        "FILTER_UNKNOWN_FIELD",
-      );
-    }
-
-    // Check type compatibility
-    switch (fieldDef.type) {
-      case "string":
-        if (node.value.kind !== "string") {
-          throw new FilterParseError(
-            `Field "${node.field}" is a string, but got ${node.value.kind} literal`,
-            node.valuePos,
-            node.valueEnd,
-            "FILTER_TYPE_MISMATCH",
-          );
-        }
-        if (node.op !== "==" && node.op !== "!=") {
-          throw new FilterParseError(
-            `Operator "${node.op}" cannot be used on string field "${node.field}" (only == and != are supported)`,
-            node.opPos,
-            node.opEnd,
-            "FILTER_OPERATOR_NOT_SUPPORTED",
-          );
-        }
-        break;
-
-      case "boolean":
-        if (node.value.kind !== "boolean") {
-          throw new FilterParseError(
-            `Field "${node.field}" is a boolean, but got ${node.value.kind} literal`,
-            node.valuePos,
-            node.valueEnd,
-            "FILTER_TYPE_MISMATCH",
-          );
-        }
-        if (node.op !== "==" && node.op !== "!=") {
-          throw new FilterParseError(
-            `Operator "${node.op}" cannot be used on boolean field "${node.field}"`,
-            node.opPos,
-            node.opEnd,
-            "FILTER_OPERATOR_NOT_SUPPORTED",
-          );
-        }
-        break;
-
-      case "bigint":
-        // Bigint fields (like stake, amount) can be compared to usdc literals or numbers
+    case "bigint":
+      if (fieldDef.isUsdcAmount) {
         if (node.value.kind !== "usdc" && node.value.kind !== "number") {
           throw new FilterParseError(
             `Field "${node.field}" is a USDC amount, but got ${node.value.kind} literal`,
             node.valuePos,
+            node.valueEnd,
+            "FILTER_TYPE_MISMATCH",
           );
+        }
+        if (node.value.kind === "number") {
+          const raw = node.value.raw ?? String(node.value.value);
+          parseUsdcStringToUnits(raw, node.valuePos, node.valueEnd);
         }
       } else {
         if (node.value.kind === "usdc") {
           throw new FilterParseError(
             `Mixed-unit comparison: field "${node.field}" is not a USDC amount, cannot compare with usdc literal`,
             node.valuePos,
+            node.valueEnd,
+            "FILTER_TYPE_MISMATCH",
           );
         }
         if (node.value.kind !== "number") {
@@ -1039,14 +1126,7 @@ export function validateConditionAgainstSchema(
             "FILTER_TYPE_MISMATCH",
           );
         }
-        if (node.value.kind === "number") {
-          const raw = node.value.raw ?? String(node.value.value);
-          parseUsdcStringToUnits(raw, node.valuePos);
-        }
-        break;
-
-      case "number":
-        if (node.value.kind !== "number") {
+        if (!Number.isInteger(node.value.value)) {
           throw new FilterParseError(
             `Field "${node.field}" is an integer, cannot compare with fractional number ${node.value.value}`,
             node.valuePos,
@@ -1062,12 +1142,16 @@ export function validateConditionAgainstSchema(
         throw new FilterParseError(
           `Mixed-unit comparison: field "${node.field}" is a number (not a USDC amount), cannot compare with usdc literal`,
           node.valuePos,
+          node.valueEnd,
+          "FILTER_TYPE_MISMATCH",
         );
       }
       if (node.value.kind !== "number") {
         throw new FilterParseError(
           `Field "${node.field}" is a number, but got ${node.value.kind} literal`,
           node.valuePos,
+          node.valueEnd,
+          "FILTER_TYPE_MISMATCH",
         );
       }
       break;
@@ -1078,8 +1162,12 @@ export function validateConditionAgainstSchema(
  * Validate fields, types, and unit compatibility in condition against the event
  * payload schema (or global known fields when eventName is omitted).
  */
-export function validateConditionAgainstSchema(condition: ExprNode, eventName?: string): void {
-  const schema = eventName ? EVENT_PAYLOAD_SCHEMAS[eventName] : undefined;
+export function validateConditionAgainstSchema(
+  condition: ExprNode,
+  eventName?: string,
+  schemas: Record<string, Record<string, FieldDefinition>> = EVENT_PAYLOAD_SCHEMAS,
+): void {
+  const schema = eventName ? schemas[eventName] : undefined;
   if (eventName && !schema) return;
 
   function traverse(node: ExprNode): void {
@@ -1093,8 +1181,10 @@ export function validateConditionAgainstSchema(condition: ExprNode, eventName?: 
       const fieldDef = schema[node.field];
       if (!fieldDef) {
         throw new FilterParseError(
-          `Unknown field "${node.field}" for event "${eventName}"`,
+          `Unknown field "${boundedTokenLabel(node.field)}" for event "${eventName}"`,
           node.fieldPos,
+          node.fieldEnd,
+          "FILTER_UNKNOWN_FIELD",
         );
       }
       validateComparisonField(node, fieldDef);
@@ -1155,7 +1245,7 @@ export function compileFilterRule(
     primaryDigest = registryDigest;
   }
 
-  const compiled: CompiledFilterRule = {
+  const compiled = {
     ...rule,
     schemaVersion: version,
     digest: primaryDigest,
@@ -1163,12 +1253,25 @@ export function compileFilterRule(
     fingerprint: primaryDigest,
     eventDigest,
     registryDigest,
-    evaluate: (event: DecodedEvent) => evaluateFilterRule(compiled, event),
-    isStale: (
-      currentSchemas = EVENT_PAYLOAD_SCHEMAS,
-      currentVersion = FILTER_SCHEMA_VERSION,
-    ) => isFilterRuleStale(compiled, currentSchemas, currentVersion),
-  };
+  } as CompiledFilterRule;
+  // Helpers are non-enumerable so a compiled rule stays plain data (structuredClone/JSON/deepEqual).
+  Object.defineProperties(compiled, {
+    evaluate: {
+      value: (event: DecodedEvent) => evaluateFilterRule(compiled, event),
+      enumerable: false,
+      writable: true,
+      configurable: true,
+    },
+    isStale: {
+      value: (
+        currentSchemas: Record<string, Record<string, FieldDefinition>> = EVENT_PAYLOAD_SCHEMAS,
+        currentVersion: number | string = FILTER_SCHEMA_VERSION,
+      ) => isFilterRuleStale(compiled, currentSchemas, currentVersion),
+      enumerable: false,
+      writable: true,
+      configurable: true,
+    },
+  });
 
   return compiled;
 }
@@ -1184,7 +1287,7 @@ export function compileFilterExpression(
   options: CompileFilterOptions = {},
 ): CompiledFilterRule {
   const schemas = options.schemas ?? EVENT_PAYLOAD_SCHEMAS;
-  const parser = new FilterParser(input.trim(), schemas);
+  const parser = new FilterParser(input, { ...options, schemas });
   const parsed = parser.parseRule(input);
   return compileFilterRule(parsed, options);
 }
@@ -1312,9 +1415,10 @@ export const isCompiledFilterStale = isFilterRuleStale;
 // ----------------------------------------------------
 
 /**
- * Parses a filter expression string into a structured, compiled {@link CompiledFilterRule}.
- * Returns a rule that is fully compatible with {@link FilterRule} while carrying
- * schemaVersion, digest, and evaluation helpers.
+ * Parses a filter expression string into a structured, compiled {@link CompiledFilterRule}
+ * carrying schemaVersion, digest, and evaluation helpers.
+ * Bounds token count and nesting depth upfront to prevent allocation spikes
+ * or deep recursion on hostile input.
  *
  * @param input The raw filter expression string.
  * @param options Optional limits on tokens ({@link MAX_FILTER_TOKENS}) and depth ({@link MAX_FILTER_DEPTH}).
@@ -1375,7 +1479,8 @@ export function evaluateFilterRuleDiagnostic(
     return { matched: true };
   }
 
-  const result = evaluateNode(rule.condition, payload);
+  const eventName = rule.eventName ?? (typeof payload.name === "string" ? payload.name : undefined);
+  const result = evaluateNode(rule.condition, payload, eventName);
   if (result.matched) {
     return { matched: true };
   }
@@ -1402,17 +1507,21 @@ interface NodeResult {
   missingField?: string;
 }
 
-function evaluateNode(node: ExprNode, payload: Record<string, unknown>): NodeResult {
+function evaluateNode(
+  node: ExprNode,
+  payload: Record<string, unknown>,
+  eventName?: string,
+): NodeResult {
   if (node.type === "logical") {
     if (node.op === "and") {
-      const left = evaluateNode(node.left, payload);
-      return left.matched ? evaluateNode(node.right, payload) : left;
+      const left = evaluateNode(node.left, payload, eventName);
+      return left.matched ? evaluateNode(node.right, payload, eventName) : left;
     }
-    const left = evaluateNode(node.left, payload);
+    const left = evaluateNode(node.left, payload, eventName);
     if (left.matched) {
       return left;
     }
-    const right = evaluateNode(node.right, payload);
+    const right = evaluateNode(node.right, payload, eventName);
     if (right.matched) {
       return right;
     }
@@ -1427,7 +1536,8 @@ function evaluateNode(node: ExprNode, payload: Record<string, unknown>): NodeRes
       return { matched: false, missingField: node.field };
     }
 
-    return { matched: compareValues(rawVal, node.op, node.value) };
+    const fieldDef = getFieldDefinition(eventName, node.field);
+    return { matched: compareValues(rawVal, node.op, node.value, fieldDef?.isUsdcAmount === true) };
   }
 
   return { matched: false };
@@ -1495,11 +1605,15 @@ function compareValues(
   // BigInt actual value comparison (USDC atomic amounts or integer counts like shares)
   if (typeof actual === "bigint") {
     let targetBigInt: bigint;
-    if (literal.kind === "usdc") {
-      targetBigInt = literal.atomic;
-    } else if (literal.kind === "number") {
-      const raw = literal.raw ?? String(literal.value);
-      targetBigInt = parseUsdcStringToUnits(raw);
+    if (isUsdcAmount) {
+      if (literal.kind === "usdc") {
+        targetBigInt = literal.atomic;
+      } else if (literal.kind === "number") {
+        const raw = literal.raw ?? String(literal.value);
+        targetBigInt = parseUsdcStringToUnits(raw);
+      } else {
+        return false;
+      }
     } else {
       if (literal.kind !== "number" || !Number.isInteger(literal.value)) {
         return false;
@@ -1689,9 +1803,13 @@ function describeLiteral(literal: LiteralValue): string {
   }
 }
 
-function explainCondition(node: ExprNode, payload: Record<string, unknown>): ExplainedNode {
+function explainCondition(
+  node: ExprNode,
+  payload: Record<string, unknown>,
+  eventName?: string,
+): ExplainedNode {
   if (node.type === "logical") {
-    const left = explainCondition(node.left, payload);
+    const left = explainCondition(node.left, payload, eventName);
     let result: NodeResult;
     let right: ExplainedNode;
     const shortCircuit = node.op === "and" ? !left.matched : left.matched;
@@ -1700,7 +1818,7 @@ function explainCondition(node: ExprNode, payload: Record<string, unknown>): Exp
       result = left;
       right = { matched: false, node: skippedNode(node.right) };
     } else {
-      right = explainCondition(node.right, payload);
+      right = explainCondition(node.right, payload, eventName);
       result =
         node.op === "and" || right.matched || left.missingField === undefined ? right : left;
     }
@@ -1738,7 +1856,8 @@ function explainCondition(node: ExprNode, payload: Record<string, unknown>): Exp
       },
     };
   }
-  const matched = compareValues(rawVal, node.op, node.value);
+  const fieldDef = getFieldDefinition(eventName, node.field);
+  const matched = compareValues(rawVal, node.op, node.value, fieldDef?.isUsdcAmount === true);
   return {
     matched,
     node: {
@@ -1923,7 +2042,8 @@ export function explainFilterRule(
 
   if (rule.condition) {
     if (expressionMatched) {
-      const result = explainCondition(rule.condition, payload);
+      const eventName = rule.eventName ?? (typeof payload.name === "string" ? payload.name : undefined);
+      const result = explainCondition(rule.condition, payload, eventName);
       children.push(result.node);
       if (!result.matched) {
         expressionMatched = false;

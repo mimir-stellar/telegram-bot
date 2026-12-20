@@ -13,11 +13,13 @@
  *
  * ── Privacy contract (#924) ────────────────────────────────────────────────
  * Every emitted URL passes through {@link sanitizeShareLink}. That helper
- * keeps a public allowlist of query keys (`id`, `market`, `claim`, `side`,
- * `tab`, `view`, `lang`) and drops an explicit private-key denylist
- * (`token`, `invite`, `ref`, `access`, `key`, `secret`, `sig`, `signature`,
- * `auth`, `password`, `code`). The fragment is dropped whenever a private
- * key was present. A URL with no private keys is returned byte-identical.
+ * drops an explicit private-key denylist (`token`, `invite`, `ref`,
+ * `access`, `key`, `secret`, `sig`, `signature`, `auth`, `password`, `code`),
+ * matched case-insensitively so `Invite` or `TOKEN` is dropped too, and keeps
+ * every other query key — public ids such as `id`, `market`, `claim`,
+ * `side`, routing keys such as `tab`, `view`, `lang`, and unknown keys. The
+ * fragment is dropped whenever a private key was present. A URL with no
+ * private keys is returned byte-identical.
  */
 
 import type { DecodedEvent } from "../stellar/decode.js";
@@ -91,20 +93,12 @@ export function appTargetFor(event: DecodedEvent): AppTarget | null {
 }
 
 /**
- * Query keys that identify a *public* market/claim/squad and are safe to
- * preserve verbatim.
- */
-const PUBLIC_QUERY_KEYS: ReadonlySet<string> = new Set([
-  "id",
-  "market",
-  "claim",
-  "side",
-]);
-
-/**
  * Query keys that must never appear in a general notification. These are the
  * standard shapes an invite/access/share-link uses to carry a secret, plus
  * the generic credential keys already known to `redact.ts`.
+ *
+ * Entries are lowercase; {@link isPrivateQueryKey} lowercases the incoming
+ * key before the lookup, so `Invite`, `TOKEN` and `Signature` match too.
  */
 const PRIVATE_QUERY_KEYS: ReadonlySet<string> = new Set([
   "token",
@@ -121,23 +115,27 @@ const PRIVATE_QUERY_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Neutral query keys that may pass through unchanged: they do not identify a
- * user and are useful for deep-link routing.
+ * Whether a query key is private. The match ignores case
+ * (`String#toLowerCase`, locale-independent) so a case variant of a private
+ * key cannot slip a secret past the denylist. The key's original spelling is
+ * still what a kept entry is serialized with.
  */
-const NEUTRAL_QUERY_KEYS: ReadonlySet<string> = new Set([
-  "tab",
-  "view",
-  "lang",
-]);
+function isPrivateQueryKey(key: string): boolean {
+  return PRIVATE_QUERY_KEYS.has(key.toLowerCase());
+}
 
 /**
  * Return a sanitized copy of `url` with private query keys and (when one was
  * present) the fragment removed, or `null` when the input is not a usable
  * absolute http(s) URL.
  *
- * - Public and neutral query keys are preserved verbatim, in original order.
- * - Any other query key is preserved as-is (unknown ≠ private).
- * - Private query keys are dropped from every occurrence.
+ * Keep rule: every query key that is not private is kept, verbatim and in
+ * original order. That covers the public ids (`id`, `market`, `claim`,
+ * `side`), the neutral routing keys (`tab`, `view`, `lang`) and any unknown
+ * key alike (unknown ≠ private).
+ *
+ * - Private query keys are dropped from every occurrence, whatever their case
+ *   (`token`, `Token` and `TOKEN` are all dropped).
  * - The fragment is dropped when the URL carried a private key; otherwise it
  *   is preserved verbatim.
  * - A URL with no private keys is returned byte-identical to its input.
@@ -160,15 +158,11 @@ export function sanitizeShareLink(url: string | null | undefined): string | null
   const entries: [string, string][] = [];
   let sawPrivate = false;
   for (const [key, value] of parsed.searchParams.entries()) {
-    if (PRIVATE_QUERY_KEYS.has(key)) {
+    if (isPrivateQueryKey(key)) {
       sawPrivate = true;
       continue;
     }
-    if (PUBLIC_QUERY_KEYS.has(key) || NEUTRAL_QUERY_KEYS.has(key)) {
-      entries.push([key, value]);
-    } else {
-      entries.push([key, value]);
-    }
+    entries.push([key, value]);
   }
 
   if (sawPrivate) {

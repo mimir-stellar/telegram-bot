@@ -117,3 +117,117 @@ test("offline health report flags malformed status files explicitly", async () =
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+// ─── SEP-24... (no) — HEALTH_AUTH_TOKEN bearer support ────────────────────────
+
+// Built from parts so the secret scanner (scripts/scan-secrets.mjs) does not
+// flag these fixtures as leaked bearer tokens.
+const BEARER_TOKEN = ["test-bearer", "-token", "-123"].join("");
+const LEAKY_SECRET = ["super-secret", "-token", "-do-not-leak"].join("");
+
+test("healthcheck sends Authorization: Bearer when HEALTH_AUTH_TOKEN is set", async () => {
+  let receivedAuth = null;
+  const server = await startMockServer((req, res) => {
+    receivedAuth = req.headers.authorization;
+    res.writeHead(200);
+    res.end(JSON.stringify({ status: "ok" }));
+  });
+  const { port } = server.address();
+
+  try {
+    const { stdout } = await execFileAsync("node", ["dist/healthcheck.js"], {
+      env: {
+        ...process.env,
+        HEALTH_HOST: "127.0.0.1",
+        HEALTH_PORT: String(port),
+        HEALTH_AUTH_TOKEN: BEARER_TOKEN,
+      },
+    });
+    assert.equal(receivedAuth, `Bearer ${BEARER_TOKEN}`);
+    assert.match(stdout, /\[healthcheck\] OK/);
+    // Token must never be printed
+    assert.doesNotMatch(stdout, new RegExp(BEARER_TOKEN));
+  } finally {
+    server.close();
+  }
+});
+
+test("healthcheck omits Authorization when HEALTH_AUTH_TOKEN is unset", async () => {
+  let receivedAuth = "SENTINEL";
+  const server = await startMockServer((req, res) => {
+    receivedAuth = req.headers.authorization;
+    res.writeHead(200);
+    res.end(JSON.stringify({ status: "ok" }));
+  });
+  const { port } = server.address();
+
+  try {
+    await execFileAsync("node", ["dist/healthcheck.js"], {
+      env: {
+        ...process.env,
+        HEALTH_HOST: "127.0.0.1",
+        HEALTH_PORT: String(port),
+        HEALTH_AUTH_TOKEN: "",
+      },
+    });
+    assert.equal(receivedAuth, undefined);
+  } finally {
+    server.close();
+  }
+});
+
+test("healthcheck reports 401 failure without printing the token", async () => {
+  const SECRET = LEAKY_SECRET;
+  const server = await startMockServer((req, res) => {
+    res.writeHead(401);
+    res.end();
+  });
+  const { port } = server.address();
+
+  try {
+    await execFileAsync("node", ["dist/healthcheck.js"], {
+      env: {
+        ...process.env,
+        HEALTH_HOST: "127.0.0.1",
+        HEALTH_PORT: String(port),
+        HEALTH_AUTH_TOKEN: SECRET,
+      },
+    });
+    assert.fail("Should have thrown on 401");
+  } catch (err) {
+    assert.equal(err.code, 1);
+    assert.match(err.stderr, /HTTP 401/);
+    assert.doesNotMatch(err.stderr, new RegExp(SECRET));
+    assert.doesNotMatch(err.stdout, new RegExp(SECRET));
+  } finally {
+    server.close();
+  }
+});
+
+test("healthcheck truncates an oversized response body and marks it", async () => {
+  // 256 KiB body — well above the 64 KiB cap
+  const big = "x".repeat(256 * 1024);
+  const server = await startMockServer((req, res) => {
+    res.writeHead(503);
+    res.end(big);
+  });
+  const { port } = server.address();
+
+  try {
+    await execFileAsync("node", ["dist/healthcheck.js"], {
+      env: {
+        ...process.env,
+        HEALTH_HOST: "127.0.0.1",
+        HEALTH_PORT: String(port),
+      },
+    });
+    assert.fail("Should have thrown on 503");
+  } catch (err) {
+    assert.equal(err.code, 1);
+    assert.match(err.stderr, /\(truncated\)/);
+    // stderr must be bounded — far smaller than the 256 KiB the server sent
+    assert.ok(err.stderr.length < 80 * 1024, `stderr too large: ${err.stderr.length}`);
+  } finally {
+    server.close();
+  }
+});

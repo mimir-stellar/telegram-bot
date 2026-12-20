@@ -10,6 +10,8 @@
  *   npm run replay -- --from 4226500 --dry-run           # log only, no send
  *   npm run replay -- --from 4226500 --contract market   # one contract only
  *   npm run replay -- --from 4226500 --json              # machine-readable
+ *   npm run replay -- --from 4226500 --jsonl             # streaming JSONL
+ *   npm run replay -- --merge-chunks a.jsonl,b.jsonl     # merge chunks to JSONL
  *   npm run replay -- --from 4226500 --send --plan-digest <sha256>
  *                                                        # send only after sign-off
  *   npm run replay -- --from 4226500 --mock              # local mock profile
@@ -19,6 +21,8 @@
  * ── Safety ──────────────────────────────────────────────────────────────────
  *
  * - Requires explicit --send to actually post to Telegram (default: dry-run).
+ * - `--send` also requires `--plan-digest` matching the dry-run preview's plan
+ *   digest, which binds the delivery to the reviewed range and destinations.
  * - `--send` also requires `--plan-digest` matching the dry-run preview's plan
  *   digest, which binds the delivery to the reviewed range and destinations.
  * - `--from` below the RPC's retained floor is clamped with a warning.
@@ -41,8 +45,9 @@
  * that was within the range.
  */
 
+import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rename, truncate, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import readline from "node:readline";
 import type { Writable } from "node:stream";
@@ -180,6 +185,62 @@ export interface ReplayTargetResult {
   budgetExhausted?: boolean | undefined;
   /** True when the target completed its entire requested range. */
   completed?: boolean | undefined;
+  /** True if this target stopped early due to SIGINT / cancellation. */
+  cancelled?: boolean | undefined;
+  /** Deterministic completeness certificate for this target. */
+  certificate?: ReplayTargetCertificate | undefined;
+}
+
+export type ReplayGapKind =
+  | "pruned-history"
+  | "truncated-pages"
+  | "beyond-tip"
+  | "scan-error";
+
+export interface ReplayCompletenessGap {
+  source: ContractSource;
+  kind: ReplayGapKind;
+  fromLedger: number | null;
+  toLedger: number | null;
+  reason: string;
+}
+
+export interface ReplayTargetRange {
+  from: string;
+  fromLedger: number | null;
+  toLedger: number | null;
+}
+
+export interface ReplayObservedRange {
+  fromLedger: number | null;
+  toLedger: number | null;
+}
+
+export interface ReplayTargetCertificate {
+  source: ContractSource;
+  contractId: string;
+  complete: boolean;
+  requestedRange: ReplayTargetRange;
+  observedRange: ReplayObservedRange;
+  retainedFloorLedger: number | null;
+  chainTipLedger: number | null;
+  pruned: boolean;
+  partial: boolean;
+  gaps: ReplayCompletenessGap[];
+}
+
+export interface ReplayCompletenessCertificate {
+  format: "mimir-replay-certificate-v1";
+  version: 1;
+  network: string;
+  rpcUrl: string;
+  dryRun: boolean;
+  complete: boolean;
+  requestedRange: ReplayTargetRange;
+  observedRange: ReplayObservedRange;
+  gaps: ReplayCompletenessGap[];
+  targets: ReplayTargetCertificate[];
+  digest: string;
 }
 
 export interface ReplayReport {
@@ -191,8 +252,13 @@ export interface ReplayReport {
   toLedger: number | null;
   dryRun: boolean;
   maxEvents?: number | undefined;
+  /** Signed-off plan for this run: range, destinations, and their digest (absent for --merge-chunks, which never delivers). */
+  plan?: ReplayPlan;
   budgetExhausted: boolean;
   completed: boolean;
+  status?: ReplayRunStatus | undefined;
+  cancelled?: boolean | undefined;
+  resumable?: boolean | undefined;
   targets: ReplayTargetResult[];
   /** Total across all targets. */
   totals: {
@@ -338,6 +404,8 @@ export interface ReplayProgressTarget {
   completed: boolean;
   budgetExhausted?: boolean | undefined;
   failedSends?: number | undefined;
+  lastCommittedOutputEventId?: string | null | undefined;
+  committedOutputRecords?: number | undefined;
   observedFromLedger?: number | null | undefined;
   observedToLedger?: number | null | undefined;
   retainedFloorLedger?: number | null | undefined;
@@ -359,6 +427,7 @@ export interface ReplayProgressFile {
   contracts: ContractSource[];
   /** Normalized SHA-256 fingerprint of the replay filter set (network, range, contracts, contractIds). */
   filterFingerprint?: string | undefined;
+  outputFile?: string | undefined;
   targets: Partial<Record<ContractSource, ReplayProgressTarget>>;
   status?: "in_progress" | "completed" | "cancelled" | undefined;
   resumable?: boolean | undefined;
@@ -400,6 +469,37 @@ export class RpcBudgetTracker {
   }
 }
 
+// ── Event-Count Budget Tracker ───────────────────────────────────────────────
+
+export class EventBudgetTracker {
+  readonly limit: number;
+  private usedCount: number = 0;
+
+  constructor(limit: number) {
+    if (!Number.isInteger(limit) || limit < 1) {
+      throw new Error(`--max-events must be a positive integer, got ${limit}`);
+    }
+    this.limit = limit;
+  }
+
+  get used(): number {
+    return this.usedCount;
+  }
+
+  get remaining(): number {
+    return Math.max(0, this.limit - this.usedCount);
+  }
+
+  get exhausted(): boolean {
+    return this.usedCount >= this.limit;
+  }
+
+  consume(): boolean {
+    if (this.usedCount >= this.limit) return false;
+    this.usedCount += 1;
+    return true;
+  }
+}
 // ── Page Ledger Boundary Consistency ─────────────────────────────────────────
 
 export type ReplayConsistencyProblem =
@@ -549,6 +649,14 @@ export interface ReplayOptions {
   show?: number | undefined;
   /** Path to an optional progress/checkpoint file. */
   progressFile?: string | undefined;
+  /** Path to an optional JSONL output file for committed event records. */
+  outputFile?: string | undefined;
+  /** Event IDs already committed in an existing output file (to avoid duplicates on resume). */
+  committedOutputIds?: ReadonlySet<string> | undefined;
+  /** Initial count of committed output records for this target. */
+  initialCommittedOutputCount?: number | undefined;
+  /** Initial last committed output event ID for this target. */
+  initialLastCommittedOutputEventId?: string | null | undefined;
   /** Path to an optional deterministic completeness certificate file. */
   certificateFile?: string | undefined;
   /** Maximum RPC requests per minute. */
@@ -593,6 +701,8 @@ export interface ReplayDeps {
   sleep?: ((ms: number) => Promise<void>) | undefined;
   /** Timestamp provider for deterministic rate-limit / delay tests. */
   now?: (() => number) | undefined;
+  /** Optional output line writer for testing interrupted or partial output writes. */
+  writeOutputLine?: ((filePath: string, line: string) => Promise<void>) | undefined;
   /** Optional cancellation signal for testing SIGINT / abort handling. */
   signal?: AbortSignal | undefined;
 }
@@ -613,6 +723,137 @@ async function writeJsonAtomic(filePath: string, data: unknown): Promise<void> {
   }
 }
 
+export interface PreparedReplayOutput {
+  committedEventIds: Set<string>;
+  committedEventIdsBySource: Partial<Record<ContractSource, Set<string>>>;
+  lastCommittedEventId: string | null;
+  lastCommittedEventIdBySource: Partial<Record<ContractSource, string>>;
+  committedCount: number;
+  committedCountBySource: Partial<Record<ContractSource, number>>;
+  trimmedTrailingBytes: number;
+}
+
+/**
+ * Inspect an existing replay output JSONL file before resuming:
+ * - Preserves all fully committed newline-terminated JSON records without truncating them.
+ * - Trims any incomplete or corrupt trailing fragment left by an interrupted write.
+ * - Rejects corrupt records in the middle of the file.
+ */
+export async function prepareReplayOutputFile(filePath: string): Promise<PreparedReplayOutput> {
+  const committedEventIds = new Set<string>();
+  const committedEventIdsBySource: Partial<Record<ContractSource, Set<string>>> = {};
+  const lastCommittedEventIdBySource: Partial<Record<ContractSource, string>> = {};
+  const committedCountBySource: Partial<Record<ContractSource, number>> = {};
+  let lastCommittedEventId: string | null = null;
+  let committedCount = 0;
+
+  let buf: Buffer;
+  try {
+    buf = await readFile(filePath);
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      await mkdir(path.dirname(filePath), { recursive: true });
+      return {
+        committedEventIds,
+        committedEventIdsBySource,
+        lastCommittedEventId,
+        lastCommittedEventIdBySource,
+        committedCount,
+        committedCountBySource,
+        trimmedTrailingBytes: 0,
+      };
+    }
+    throw new Error(`cannot read output file "${filePath}": ${err instanceof Error ? err.message : String(err)}`);
+  }
+
+  let validEndOffset = 0;
+  let lineStart = 0;
+  let lineNumber = 0;
+
+  while (lineStart < buf.length) {
+    const newlineIdx = buf.indexOf(0x0a, lineStart);
+    if (newlineIdx === -1) {
+      // Unterminated trailing fragment from an interrupted write.
+      break;
+    }
+
+    lineNumber += 1;
+    const rawLine = buf.subarray(lineStart, newlineIdx).toString("utf8").replace(/\r$/, "");
+    const nextStart = newlineIdx + 1;
+
+    if (rawLine.trim().length === 0) {
+      validEndOffset = nextStart;
+      lineStart = nextStart;
+      continue;
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawLine);
+    } catch (err: unknown) {
+      // If this is the final line in the file, treat it as an interrupted write and trim it.
+      if (nextStart >= buf.length) {
+        break;
+      }
+      throw new Error(
+        `corrupt output record at line ${lineNumber} in "${filePath}": ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+
+    if (!parsed || typeof parsed !== "object" || typeof (parsed as { eventId?: unknown }).eventId !== "string") {
+      if (nextStart >= buf.length) {
+        break;
+      }
+      throw new Error(`invalid output record schema at line ${lineNumber} in "${filePath}"`);
+    }
+
+    const rec = parsed as Partial<ReplayOutputRecord>;
+    const eventId = rec.eventId as string;
+    committedEventIds.add(eventId);
+    lastCommittedEventId = eventId;
+    committedCount += 1;
+
+    if (rec.source === "market" || rec.source === "squad") {
+      let set = committedEventIdsBySource[rec.source];
+      if (!set) {
+        set = new Set<string>();
+        committedEventIdsBySource[rec.source] = set;
+      }
+      set.add(eventId);
+      lastCommittedEventIdBySource[rec.source] = eventId;
+      committedCountBySource[rec.source] = (committedCountBySource[rec.source] ?? 0) + 1;
+    }
+
+    validEndOffset = nextStart;
+    lineStart = nextStart;
+  }
+
+  const trimmedTrailingBytes = buf.length - validEndOffset;
+  if (trimmedTrailingBytes > 0) {
+    await truncate(filePath, validEndOffset);
+  }
+
+  return {
+    committedEventIds,
+    committedEventIdsBySource,
+    lastCommittedEventId,
+    lastCommittedEventIdBySource,
+    committedCount,
+    committedCountBySource,
+    trimmedTrailingBytes,
+  };
+}
+
+async function defaultWriteOutputLine(filePath: string, line: string): Promise<void> {
+  await mkdir(path.dirname(filePath), { recursive: true });
+  const fh = await open(filePath, "a");
+  try {
+    await fh.write(line, null, "utf8");
+    await fh.sync();
+  } finally {
+    await fh.close();
+  }
+}
 export async function writeProgressFileAtomic(filePath: string, data: ReplayProgressFile): Promise<void> {
   await writeJsonAtomic(filePath, data);
 }
@@ -1720,6 +1961,7 @@ async function replayContract(
       failedSends: opts.targetProgress.failedSends ?? 0,
       budgetExhausted: false,
       completed: true,
+      certificate,
     };
   }
 
@@ -1876,6 +2118,11 @@ async function replayContract(
       ? await (server.getEvents({ filters: [{ type: "contract", contractIds: [target.contractId] }], cursor, limit: pageLimit }))
       : await (server.getEvents({ filters: [{ type: "contract", contractIds: [target.contractId] }], startLedger: firstStartLedger, limit: pageLimit }));
 
+    if (opts.signal?.aborted) {
+      pagesInThisRun -= 1;
+      cancelled = true;
+      break;
+    }
     // Reject nonmonotonic ledger boundaries before decoding, sending, or committing a checkpoint.
     const { nextCursorLedger } = validateReplayPageLedgerBoundaries(response, {
       latestLedger,
@@ -1932,6 +2179,10 @@ async function replayContract(
 
     // Notify / log each event in this page
     for (const event of filteredPage) {
+      if (opts.signal?.aborted) {
+        cancelled = true;
+        break;
+      }
       if (eventBudget && !eventBudget.consume()) {
         stoppedMidPage = true;
         budgetExhausted = true;
@@ -2159,6 +2410,8 @@ async function replayContract(
         completed,
         budgetExhausted,
         failedSends,
+        lastCommittedOutputEventId,
+        committedOutputRecords,
         observedFromLedger: pageObservedFrom,
         observedToLedger: pageObservedTo,
         retainedFloorLedger: initialRetainedFloorLedger,
@@ -2228,6 +2481,8 @@ async function replayContract(
     failedSends,
     budgetExhausted,
     completed,
+    cancelled,
+    certificate,
   };
 }
 
@@ -2288,8 +2543,11 @@ export async function runReplayCli(opts: {
   const outPath = flag("out");
   const dedupWindowRaw = flag("dedup-window");
   const progressFile = flag("progress-file");
+  const outputFile = flag("output-file") ?? flag("out");
   const certificateFile = flag("certificate-file");
   const rpmRaw = flag("rpm");
+  const maxEventsRaw = flag("max-events");
+  const planDigestRaw = flag("plan-digest");
   const machineOutput = asJson || asJsonl || mergeChunks.length > 0;
   const progress = overrideDeps.progress ?? (machineOutput ? console.error.bind(console) : console.log.bind(console));
   const safeErr = (err: unknown): string => safeErrorMessage(err, []);
@@ -2355,8 +2613,18 @@ export async function runReplayCli(opts: {
         fromLedger: 0,
         toLedger: null,
         dryRun: true,
+        budgetExhausted: false,
+        completed: true,
         targets: [],
         totals: summary.totals,
+        certificate: buildCompletenessCertificate({
+          network: "merged",
+          rpcUrl: "",
+          dryRun: true,
+          requestedFrom: 0,
+          requestedTo: null,
+          targets: [],
+        }),
       };
       return { report, exitCode: 0 };
     } catch (err) {
@@ -2368,9 +2636,9 @@ export async function runReplayCli(opts: {
     }
   }
 
-  if (!fromRaw) {
-    console.error("[replay] error: --from <ledger|cursor> is required (or pass --merge-chunks <paths>)");
-    console.error("Usage: npm run replay -- --from <ledger> [--to <ledger>] [--send] [--dry-run] [--contract market|squad] [--pages N] [--cap N] [--show N] [--json|--jsonl] [--out <path>] [--mock] [--progress-file <path>] [--rpm N]");
+  if (!fromRaw && !archivePath) {
+    console.error("[replay] error: --from <ledger|cursor> or --archive <path> is required (or pass --merge-chunks <paths>)");
+    console.error("Usage: npm run replay -- (--from <ledger> | --archive <path>) [--to <ledger>] [--send --plan-digest <sha256>] [--dry-run] [--contract market|squad] [--pages N] [--cap N] [--show N] [--json|--jsonl] [--out <path>] [--mock] [--progress-file <path>] [--rpm N] [--output-file <path>] [--certificate-file <path>] [--max-events N]");
     console.error("       npm run replay -- --merge-chunks <file1,file2,...> [--out <path>] [--dedup-window N]");
     return { report: null, exitCode: 2 };
   }
@@ -2401,6 +2669,23 @@ export async function runReplayCli(opts: {
       return { report: null, exitCode: 2 };
     }
     rpm = n;
+  }
+
+  // Validate the plan digest before doing any work.
+  if (planDigestRaw !== undefined && !isValidReplayPlanDigest(planDigestRaw)) {
+    console.error(
+      `[replay] error: --plan-digest must be a 64-character lowercase hex SHA-256 digest, got "${planDigestRaw}"`,
+    );
+    return { report: null, exitCode: 2 };
+  }
+  if (!dryRun && planDigestRaw === undefined) {
+    console.error(
+      "[replay] error: --send requires --plan-digest <digest> from a prior dry-run preview",
+    );
+    console.error(
+      "Run the same range and --contract selection without --send, review the plan digest, then pass it back.",
+    );
+    return { report: null, exitCode: 2 };
   }
 
   // Validate --max-events
@@ -2484,6 +2769,7 @@ export async function runReplayCli(opts: {
 
   const network = networkLabel(config);
 
+
   // ── Build target list ─────────────────────────────────────────────────────
 
   const allTargets: WatchTarget[] = [
@@ -2500,14 +2786,8 @@ export async function runReplayCli(opts: {
 
   // ── Signed-off plan ───────────────────────────────────────────────────────
 
-  const plan = buildReplayPlan({
-    network,
-    from: fromRaw,
-    to: toLedger ?? null,
-    targets,
-  });
-
-  if (!dryRun && planDigestRaw !== plan.digest) {
+  const planMismatch = (plan: ReplayPlan): boolean => {
+    if (dryRun || planDigestRaw === plan.digest) return false;
     console.error(
       `[replay] error: plan digest mismatch — preview was ${planDigestRaw}, ` +
         `current plan is ${plan.digest}`,
@@ -2515,22 +2795,180 @@ export async function runReplayCli(opts: {
     console.error(
       "The range or destinations changed. Re-run the dry-run preview and review it before delivering.",
     );
-    return { report: null, exitCode: 2 };
+    return true;
+  };
+
+  // ── Offline archive mode (no RPC) ─────────────────────────────────────────
+
+  if (archivePath) {
+    if (asJsonl || progressFile || outputFile || certificateFile || maxEvents !== undefined || rpm !== undefined) {
+      console.error(
+        "[replay] error: --archive cannot be combined with --jsonl, --progress-file, --output-file, --certificate-file, --max-events or --rpm",
+      );
+      return { report: null, exitCode: 2 };
+    }
+    let archive: ScanJsonReport;
+    try {
+      archive = await loadAndValidateScannerArchive(archivePath, { network });
+    } catch (err: unknown) {
+      console.error(`[replay] error: ${err instanceof Error ? err.message : String(err)}`);
+      return { report: null, exitCode: 2 };
+    }
+
+    // The archive's own oldest ledger stands in for an omitted --from; it is fixed for a given archive.
+    const plan = buildReplayPlan({
+      network,
+      from: fromRaw ?? archive.ledgers.oldest,
+      to: toLedger ?? null,
+      targets,
+    });
+    if (planMismatch(plan)) return { report: null, exitCode: 2 };
+
+    if (!asJson) {
+      progress(`[replay] network   ${network} · archive ${archivePath} (offline, no RPC)`);
+      progress(
+        `[replay] range     ${fromLedger !== undefined ? `from ${fromLedger}` : `from ${archive.ledgers.oldest}`}` +
+          `${toLedger !== undefined ? `  to ${toLedger}` : `  to ${archive.ledgers.latest}`}`,
+      );
+      progress(`[replay] mode      ${dryRun ? "dry-run (use --send to deliver to Telegram)" : "SEND"}`);
+      progress(`[replay] plan      ${plan.digest}`);
+    } else {
+      progress(
+        `replay ${network} archive=${archivePath} from=${fromLedger ?? archive.ledgers.oldest} to=${toLedger ?? archive.ledgers.latest} mode=${dryRun ? "dry-run" : "send"} plan=${plan.digest}`,
+      );
+    }
+
+    const targetResults: ReplayTargetResult[] = [];
+    for (const target of targets) {
+      const result = await replayContractFromArchive(
+        archive,
+        target,
+        {
+          fromLedger,
+          toLedger,
+          cap,
+          show,
+          dryRun,
+        },
+        dryRun ? undefined : send,
+        config,
+        progress,
+      );
+      targetResults.push(result);
+    }
+
+    const totals = targetResults.reduce(
+      (acc, r) => ({
+        events: acc.events + r.events,
+        sent: acc.sent + r.sent,
+        skipped: acc.skipped + r.skipped,
+        capped: acc.capped + r.capped,
+        adminLogged: acc.adminLogged + r.adminLogged,
+        duplicates: acc.duplicates + r.duplicates,
+        resumedSkippedEvents: (acc.resumedSkippedEvents ?? 0) + (r.resumedSkippedEvents ?? 0),
+        failedSends: (acc.failedSends ?? 0) + (r.failedSends ?? 0),
+      }),
+      {
+        events: 0,
+        sent: 0,
+        skipped: 0,
+        capped: 0,
+        adminLogged: 0,
+        duplicates: 0,
+        resumedSkippedEvents: 0,
+        failedSends: 0,
+      },
+    );
+
+    const requestedFrom = fromLedger ?? archive.ledgers.oldest;
+    const requestedTo = toLedger ?? archive.ledgers.latest;
+    const archiveTargetCertificates = targetResults.map((r) => {
+      const archived = archive.targets.filter((t) => t.source === r.source);
+      // The archive only carries the last N events per target; fewer events
+      // than eventCount means the offline replay cannot be complete.
+      const truncated = archived.some((t) => t.truncated || t.events.length < t.eventCount);
+      return buildTargetCertificate({
+        source: r.source,
+        contractId: r.contractId,
+        requestedFrom,
+        requestedTo,
+        observedFromLedger: r.fromLedger,
+        observedToLedger: r.toLedger,
+        retainedFloorLedger: null,
+        chainTipLedger: null,
+        startClamped: false,
+        truncated,
+        pages: 0,
+      });
+    });
+    const certificate = buildCompletenessCertificate({
+      network,
+      rpcUrl: archive.rpcUrl,
+      dryRun,
+      requestedFrom,
+      requestedTo,
+      targets: archiveTargetCertificates,
+    });
+
+    const report: ReplayReport = {
+      format: "mimir-replay-v1",
+      network,
+      rpcUrl: archive.rpcUrl,
+      archivePath,
+      fromLedger: requestedFrom,
+      toLedger: requestedTo,
+      dryRun,
+      plan,
+      budgetExhausted: false,
+      completed: certificate.complete,
+      targets: targetResults,
+      totals,
+      certificate,
+    };
+
+    if (asJson) {
+      process.stdout.write(JSON.stringify(report, scanJsonReplacer, 2) + "\n");
+    } else {
+      progress(
+        `[replay] done  events=${totals.events} sent=${totals.sent} skipped=${totals.skipped} ` +
+          `capped=${totals.capped} admin=${totals.adminLogged} duplicates=${totals.duplicates}`,
+      );
+    }
+
+    return { report, exitCode: 0 };
   }
+
+  // ── Live RPC mode ─────────────────────────────────────────────────────────
+
+  const server = overrideDeps.server ?? createRpcServer(config);
+
+  const plan = buildReplayPlan({
+    network,
+    from: fromRaw!,
+    to: toLedger ?? null,
+    targets,
+  });
+  if (planMismatch(plan)) return { report: null, exitCode: 2 };
 
   if (!asJson) {
     progress(`[replay] network   ${network} · rpc ${config.rpcUrl}`);
-    progress(`[replay] from      ${fromRaw}${toLedger !== undefined ? `  to ${toLedger}` : "  (to chain tip)"}`);
+    progress(`[replay] from      ${fromRaw!}${toLedger !== undefined ? `  to ${toLedger}` : "  (to chain tip)"}`);
     progress(`[replay] mode      ${dryRun ? "dry-run (use --send to deliver to Telegram)" : "SEND"}`);
     progress(`[replay] plan      ${plan.digest}`);
     if (progressFile) progress(`[replay] progress  ${progressFile}`);
+    if (outputFile) progress(`[replay] output    ${outputFile}`);
+    if (certificateFile) progress(`[replay] cert      ${certificateFile}`);
     if (rpm !== undefined) progress(`[replay] rpm       ${rpm}`);
+    if (maxEvents !== undefined) progress(`[replay] maxEvents ${maxEvents}`);
   } else {
     progress(
-      `replay ${network} from=${fromRaw} to=${toLedger ?? "tip"} mode=${dryRun ? "dry-run" : "send"}` +
+      `replay ${network} from=${fromRaw!} to=${toLedger ?? "tip"} mode=${dryRun ? "dry-run" : "send"}` +
         ` plan=${plan.digest}` +
         (progressFile ? ` progress=${progressFile}` : "") +
-        (rpm !== undefined ? ` rpm=${rpm}` : ""),
+        (outputFile ? ` output=${outputFile}` : "") +
+        (certificateFile ? ` certificate=${certificateFile}` : "") +
+        (rpm !== undefined ? ` rpm=${rpm}` : "") +
+        (maxEvents !== undefined ? ` maxEvents=${maxEvents}` : ""),
     );
   }
 
@@ -2566,7 +3004,7 @@ export async function runReplayCli(opts: {
   let progressData: ReplayProgressFile | null = null;
   if (progressFile) {
     const filterFingerprint = computeReplayFilterFingerprint({
-      from: fromRaw,
+      from: fromRaw!,
       to: toLedger,
       contracts: requestedContracts,
       network,
@@ -2585,6 +3023,9 @@ export async function runReplayCli(opts: {
         if (!progressData.filterFingerprint) {
           progressData.filterFingerprint = filterFingerprint;
         }
+        if (outputFile && !progressData.outputFile) {
+          progressData.outputFile = outputFile;
+        }
         progress(`[replay] loaded progress file "${progressFile}"`);
       } else {
         progressData = {
@@ -2600,6 +3041,7 @@ export async function runReplayCli(opts: {
           },
           contracts: requestedContracts,
           filterFingerprint,
+          ...(outputFile ? { outputFile } : {}),
           targets: {},
         };
       }
@@ -2671,59 +3113,168 @@ export async function runReplayCli(opts: {
   };
   process.on("SIGINT", onSigint);
 
-    try {
-      const result = await replayContract(
-        server,
-        target,
-        {
-          from: fromRaw!,
-          to: toLedger,
-          maxPages,
-          cap,
-          show,
-          dryRun,
-          contracts: requestedContracts,
-          progressFile,
-          certificateFile,
-          rpm,
-          maxEvents,
-          eventBudget,
-          targetProgress,
-          onOutputRecord,
-          onPageComplete,
-          onEvent,
-          budget,
-        },
-        dryRun ? undefined : send,
-        config,
-        progress,
-      );
-      targetResults.push(result);
-    } catch (err) {
-      const msg = safeErr(err);
-      progress(`[replay] ${target.source}: scan failed: ${msg}`);
-      fatalError = msg;
-      targetResults.push({
-        source: target.source,
-        contractId: target.contractId,
-        fromLedger: fromLedger ?? 0,
-        toLedger: toLedger ?? null,
-        startLedger: null,
-        startClamped: false,
-        pages: 0,
-        events: 0,
-        sent: 0,
-        skipped: 0,
-        capped: 0,
-        adminLogged: 0,
-        duplicates: 0,
-        truncated: false,
-        lastEventLedger: null,
-        cursor: null,
-        eventLog: [],
-        budgetExhausted: false,
-        completed: false,
-      });
+  try {
+    for (const target of targets) {
+      if (cancelController.signal.aborted) break;
+
+      const targetProgress = progressData?.targets?.[target.source];
+      const targetCommittedIds = preparedOutput?.committedEventIdsBySource[target.source];
+      const targetCommittedCount =
+        preparedOutput?.committedCountBySource[target.source] ?? targetProgress?.committedOutputRecords ?? 0;
+      const targetLastCommittedId =
+        preparedOutput?.lastCommittedEventIdBySource[target.source] ??
+        targetProgress?.lastCommittedOutputEventId ??
+        null;
+
+      const onOutputRecord = outputFile
+        ? async (
+            record: ReplayOutputRecord,
+            update: { lastCommittedOutputEventId: string; committedOutputRecords: number },
+          ) => {
+            const line = `${JSON.stringify(record, scanJsonReplacer)}\n`;
+            await writeLine(outputFile, line);
+            if (progressData && progressFile) {
+              const existing = progressData.targets[target.source];
+              progressData.targets[target.source] = existing
+                ? {
+                    ...existing,
+                    lastCommittedOutputEventId: update.lastCommittedOutputEventId,
+                    committedOutputRecords: update.committedOutputRecords,
+                  }
+                : {
+                    contractId: target.contractId,
+                    cursor: null,
+                    lastEventLedger: null,
+                    lastProcessedEventId: null,
+                    recentEventIds: [],
+                    pagesProcessed: 0,
+                    eventsProcessed: 0,
+                    eventsSent: 0,
+                    eventsSkipped: 0,
+                    eventsCapped: 0,
+                    adminLogged: 0,
+                    duplicates: 0,
+                    completed: false,
+                    lastCommittedOutputEventId: update.lastCommittedOutputEventId,
+                    committedOutputRecords: update.committedOutputRecords,
+                  };
+              progressData.updatedAt = new Date().toISOString();
+              await writeProgressFileAtomic(progressFile, progressData);
+            }
+          }
+        : undefined;
+
+      const onPageComplete = progressFile
+        ? async (update: ReplayProgressTarget) => {
+            if (!progressData) return;
+            progressData.targets[target.source] = update;
+            progressData.status = "in_progress";
+            progressData.resumable = true;
+            progressData.updatedAt = new Date().toISOString();
+            await writeProgressFileAtomic(progressFile, progressData);
+          }
+        : undefined;
+
+      try {
+        const result = await replayContract(
+          server,
+          target,
+          {
+            from: fromRaw!,
+            to: toLedger,
+            maxPages,
+            cap,
+            show,
+            dryRun,
+            contracts: requestedContracts,
+            progressFile,
+            certificateFile,
+            outputFile,
+            committedOutputIds: targetCommittedIds,
+            initialCommittedOutputCount: targetCommittedCount,
+            initialLastCommittedOutputEventId: targetLastCommittedId,
+            rpm,
+            maxEvents,
+            eventBudget,
+            targetProgress,
+            onOutputRecord,
+            onPageComplete,
+            onEvent,
+            budget,
+            signal: cancelController.signal,
+          },
+          dryRun ? undefined : send,
+          config,
+          progress,
+        );
+        targetResults.push(result);
+        if (result.cancelled) break;
+      } catch (err) {
+        if (cancelController.signal.aborted) break;
+        const msg = safeErr(err);
+        progress(`[replay] ${target.source}: scan failed: ${msg}`);
+        fatalError = msg;
+        targetResults.push({
+          source: target.source,
+          contractId: target.contractId,
+          fromLedger: fromLedger ?? 0,
+          toLedger: toLedger ?? null,
+          startLedger: null,
+          startClamped: false,
+          pages: 0,
+          events: 0,
+          sent: 0,
+          skipped: 0,
+          capped: 0,
+          adminLogged: 0,
+          duplicates: 0,
+          truncated: false,
+          lastEventLedger: null,
+          cursor: null,
+          eventLog: [],
+          budgetExhausted: false,
+          completed: false,
+          certificate: buildTargetCertificate({
+            source: target.source,
+            contractId: target.contractId,
+            requestedFrom: fromRaw!,
+            requestedTo: toLedger ?? null,
+            observedFromLedger: null,
+            observedToLedger: null,
+            retainedFloorLedger: null,
+            chainTipLedger: null,
+            startClamped: false,
+            truncated: false,
+            pages: 0,
+            scanError: msg,
+          }),
+        });
+      }
+    }
+  } finally {
+    process.off("SIGINT", onSigint);
+    overrideDeps.signal?.removeEventListener("abort", onExternalAbort);
+  }
+
+  const wasCancelled =
+    cancelController.signal.aborted || targetResults.some((r) => r.cancelled === true);
+  const isResumable = Boolean(
+    progressFile && (wasCancelled || targetResults.some((r) => r.truncated)),
+  );
+
+  if (progressFile && progressData) {
+    if (wasCancelled) {
+      // Flush only committed progress (do not mutate targets with uncommitted work)
+      // and leave an explicit resumable status.
+      progressData.status = "cancelled";
+      progressData.resumable = true;
+      progressData.updatedAt = new Date().toISOString();
+      await writeProgressFileAtomic(progressFile, progressData);
+    } else if (!fatalError) {
+      progressData.status = "completed";
+      progressData.resumable = targetResults.some((r) => r.truncated);
+      progressData.updatedAt = new Date().toISOString();
+      await writeProgressFileAtomic(progressFile, progressData);
     }
   }
 
@@ -2755,9 +3306,49 @@ export async function runReplayCli(opts: {
   const anyBudgetExhausted = targetResults.some((r) => r.budgetExhausted === true);
   const allCompleted =
     !fatalError &&
+    !wasCancelled &&
     !anyBudgetExhausted &&
     targetResults.length > 0 &&
     targetResults.every((r) => r.completed !== false);
+  const runStatus: ReplayRunStatus = wasCancelled
+    ? "cancelled"
+    : fatalError
+      ? "failed"
+      : "completed";
+  const certificate = buildCompletenessCertificate({
+    network,
+    rpcUrl: config.rpcUrl,
+    dryRun,
+    requestedFrom: fromRaw!,
+    requestedTo: toLedger ?? null,
+    targets: targetResults.map(
+      (r) =>
+        r.certificate ??
+        buildTargetCertificate({
+          source: r.source,
+          contractId: r.contractId,
+          requestedFrom: fromRaw!,
+          requestedTo: toLedger ?? null,
+          observedFromLedger: r.startLedger,
+          observedToLedger: r.toLedger,
+          retainedFloorLedger: null,
+          chainTipLedger: null,
+          startClamped: r.startClamped,
+          truncated: r.truncated,
+          pages: r.pages,
+        }),
+    ),
+  });
+
+  if (certificateFile) {
+    try {
+      await writeCertificateFileAtomic(certificateFile, certificate);
+    } catch (err) {
+      const msg = safeErr(err);
+      progress(`[replay] error: failed to write certificate file "${certificateFile}": ${msg}`);
+      fatalError = fatalError ?? msg;
+    }
+  }
 
   const report: ReplayReport = {
     format: "mimir-replay-v1",
@@ -2766,9 +3357,13 @@ export async function runReplayCli(opts: {
     fromLedger: fromLedger ?? 0,
     toLedger: toLedger ?? null,
     dryRun,
+    plan,
     ...(maxEvents !== undefined ? { maxEvents } : {}),
     budgetExhausted: anyBudgetExhausted,
     completed: allCompleted,
+    status: runStatus,
+    cancelled: wasCancelled,
+    resumable: isResumable,
     targets: targetResults,
     totals,
     certificate,
@@ -2797,6 +3392,11 @@ export async function runReplayCli(opts: {
       console.error(`[replay] output error: ${safeErr(err)}`);
       return { report, exitCode: 1 };
     }
+  } else if (wasCancelled) {
+    progress(
+      `[replay] cancelled  resumable=${isResumable} events=${totals.events} sent=${totals.sent} ` +
+        `skipped=${totals.skipped} capped=${totals.capped} admin=${totals.adminLogged} duplicates=${totals.duplicates}`,
+    );
   } else {
     progress(
       `[replay] done  events=${totals.events} sent=${totals.sent} skipped=${totals.skipped} ` +

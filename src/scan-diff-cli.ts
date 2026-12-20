@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 export interface ScanEvent {
   id: string;
@@ -228,6 +230,7 @@ export function main(argv: string[] = process.argv.slice(2)): number {
   return diffs.length === 0 ? 0 : 1;
 }
 
-if (typeof require !== "undefined" && require.main === module) {
+const invokedPath = process.argv[1];
+if (invokedPath && import.meta.url === pathToFileURL(path.resolve(invokedPath)).href) {
   process.exitCode = main();
 }

@@ -463,7 +463,6 @@ test("the chain clock is persisted with the cursors and resumes on restart", () 
 test("an invalid saved chain clock is dropped without losing the cursors", () =>
   createTempDataDir("mimir-chain-clock-").then(async (dir) => {
     try {
-      const cursorFile = dir.file("cursor.json");
       const badValues = [
         "yesterday",
         -1,
@@ -473,7 +472,10 @@ test("an invalid saved chain clock is dropped without losing the cursors", () =>
         Date.UTC(3000, 0, 1), // far future: outside the plausible window
         Date.UTC(1999, 0, 1), // before Stellar existed
       ];
-      for (const bad of badValues) {
+      for (const [i, bad] of badValues.entries()) {
+        // A fresh file per case: a reused path would carry the previous run's
+        // backup metadata and trip cursor rollback detection (#1269).
+        const cursorFile = dir.file(`cursor-${i}.json`);
         await writeFile(
           cursorFile,
           JSON.stringify({

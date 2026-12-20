@@ -2,6 +2,8 @@ node_modules/
 dist/
 
 # Secrets
+.env
+.env.*
 !.env.example
 
 # Runtime state: the poller's last-seen cursor. The directory is tracked
@@ -15,7 +17,7 @@ npm-debug.log*
 .DS_Store
 Thumbs.db
 .idea/
+.vscode/*
 !.vscode/launch.json
 !.vscode/extensions.json
 *.tsbuildinfo
-config.bat

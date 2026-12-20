@@ -24,6 +24,7 @@ import {
   type ConfigProvenance,
 } from "./config.js";
 import type { LogCapture } from "./logger.js";
+import { formatMetricLabels } from "./metrics.js";
 import type { DecodedEvent } from "./stellar/decode.js";
 import { buildAtomFeed } from "./stellar/feed.js";
 import { safeErrorMessage } from "./notifications/format.js";
@@ -75,7 +76,7 @@ export interface HealthServer {
   beginShutdown(): void;
   /** Whether `beginShutdown()` has been called. */
   isShuttingDown(): boolean;
-  close(): Promise<void>;
+  close(options?: HealthCloseOptions): Promise<void>;
 }
 
 /** Optional overrides for {@link buildHealthReport}. */
@@ -270,8 +271,10 @@ function iso(ms: number | null): string | null {
  * Prevents timing attacks that could reveal the token.
  */
 function constantTimeEquals(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+  const aBytes = Buffer.from(a, "utf8");
+  const bBytes = Buffer.from(b, "utf8");
+  if (aBytes.length !== bBytes.length) return false;
+  return crypto.timingSafeEqual(aBytes, bBytes);
 }
 
 /**
@@ -877,6 +880,7 @@ export function startHealthServer(deps: HealthDeps): HealthServer {
         res.writeHead(405, {
           allow: "GET",
           "cache-control": "no-store",
+          ...(closing ? { connection: "close" } : {}),
           "content-length": "0",
         });
         res.end();
@@ -887,28 +891,45 @@ export function startHealthServer(deps: HealthDeps): HealthServer {
       const events = retained.slice(-cap);
       const selfUrl =
         config.atomFeedSelfUrl ?? `http://${config.healthHost}:${config.healthPort}/atom`;
-      const xml = buildAtomFeed(events, {
-        title: `Mimir Events (${networkLabel(config)})`,
-        selfUrl,
-        config,
-      });
+      let xml: string;
+      try {
+        xml = buildAtomFeed(events, {
+          title: `Mimir Events (${networkLabel(config)})`,
+          selfUrl,
+          config,
+        });
+      } catch {
+        // A feed that cannot be built must answer, never crash the listener.
+        sendJson(res, 500, { ok: false, error: "atom_feed_unavailable" }, closing);
+        return;
+      }
       res.writeHead(200, {
         "content-type": "application/atom+xml; charset=utf-8",
         "cache-control": "no-store",
+        ...(closing ? { connection: "close" } : {}),
         "content-length": Buffer.byteLength(xml),
       });
       res.end(xml);
       return;
     }
 
-    if (method === "GET" && url.pathname === "/") {
-      sendJson(res, 200, {
-        service: "mimir-telegram-bot",
-        health: "/health",
-        live: "/health/live",
-        metrics: "/metrics",
-        ...(config.atomFeedEnabled ? { atom: "/atom" } : {}),
-      });
+    if ((method === "GET" || method === "HEAD") && url.pathname === "/") {
+      if (method === "HEAD") {
+        sendHead(res, 200, "application/json; charset=utf-8", closing);
+        return;
+      }
+      sendJson(
+        res,
+        200,
+        {
+          service: "mimir-telegram-bot",
+          health: "/health",
+          live: "/health/live",
+          metrics: "/metrics",
+          ...(config.atomFeedEnabled ? { atom: "/atom" } : {}),
+        },
+        closing,
+      );
       return;
     }
 
@@ -958,12 +979,9 @@ export function startHealthServer(deps: HealthDeps): HealthServer {
     close: (options?: HealthCloseOptions) => {
       if (closePromise !== null) return closePromise;
       closing = true;
-      const graceMs = resolveShutdownGraceMs(
-        options?.gracePeriodMs,
-        config.healthShutdownGraceMs,
-      );
+      const graceMs = resolveShutdownGraceMs(options?.gracePeriodMs, config.healthShutdownGraceMs);
 
-      closePromise = new Promise((resolve, reject) => {
+      closePromise = new Promise<void>((resolve, reject) => {
         let timer: NodeJS.Timeout | null = null;
         const clearTimer = (): void => {
           if (timer !== null) {
@@ -978,6 +996,7 @@ export function startHealthServer(deps: HealthDeps): HealthServer {
           else resolve();
         });
 
+        // Release idle keep-alive sockets right away so they do not wait out the grace period.
         server.closeIdleConnections?.();
 
         if (graceMs <= 0) {
@@ -987,7 +1006,7 @@ export function startHealthServer(deps: HealthDeps): HealthServer {
             timer = null;
             forceDestroySockets();
           }, graceMs);
-          timer.unref?.();
+          timer.unref();
         }
       });
 

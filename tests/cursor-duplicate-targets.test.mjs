@@ -207,7 +207,7 @@ test("poller.loadCursors detects duplicate targets before mutating in-memory sta
 
     await poller.loadCursors();
 
-    const status = poller.getStatus();
+    const status = poller.status();
     for (const target of status.targets) {
       assert.equal(target.cursor, null, `${target.source} cursor must remain null`);
       assert.equal(target.lastEventLedger, null, `${target.source} lastEventLedger must remain null`);

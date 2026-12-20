@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { appTargetFor, appUrlFor } from "../dist/notifications/app-links.js";
+import {
+  appTargetFor,
+  appUrlFor,
+  sanitizeShareLink,
+} from "../dist/notifications/app-links.js";
 import {
   eventExplorerUrl,
   explorerKeyboard,
@@ -209,6 +213,68 @@ test("a query or fragment on the base URL is dropped, not glued to the path", ()
     appUrlFor(event(CLAIM_EVENTS[0]), `${APP}#section`),
     `${APP}/claims/7`,
   );
+});
+
+// ── Share-link sanitizing: private keys match case-insensitively ─────────────
+
+const SHARE = `${APP}/claims/42`;
+
+const PRIVATE_KEYS = [
+  "token",
+  "invite",
+  "ref",
+  "access",
+  "key",
+  "secret",
+  "sig",
+  "signature",
+  "auth",
+  "password",
+  "code",
+];
+
+function titleCase(key) {
+  return key[0].toUpperCase() + key.slice(1);
+}
+
+test("case variants of a private key are dropped, with the fragment", () => {
+  assert.equal(sanitizeShareLink(`${SHARE}?id=42&Invite=abc`), `${SHARE}?id=42`);
+  assert.equal(sanitizeShareLink(`${SHARE}?TOKEN=SECRET#frag`), SHARE);
+  assert.equal(
+    sanitizeShareLink(`${SHARE}?Ref=x&id=42&Signature=y&tab=info`),
+    `${SHARE}?id=42&tab=info`,
+  );
+});
+
+test("every private key is dropped in lower, Title and UPPER case", () => {
+  for (const lower of PRIVATE_KEYS) {
+    for (const key of [lower, titleCase(lower), lower.toUpperCase()]) {
+      assert.equal(
+        sanitizeShareLink(`${SHARE}?id=42&${key}=SECRET#frag`),
+        `${SHARE}?id=42`,
+        key,
+      );
+    }
+  }
+});
+
+test("repeated and percent-encoded case variants are all dropped", () => {
+  assert.equal(
+    sanitizeShareLink(`${SHARE}?token=a&id=42&Token=b&tOkEn=c&TOKEN=d`),
+    `${SHARE}?id=42`,
+  );
+  // %54 decodes to "T", so the key is "TOKEN" once parsed.
+  assert.equal(sanitizeShareLink(`${SHARE}?%54OKEN=SECRET&id=42`), `${SHARE}?id=42`);
+});
+
+test("non-private keys keep their spelling and the URL stays byte-identical", () => {
+  for (const url of [
+    `${SHARE}?ID=42&Market=7&Tab=Info&LANG=en#section`,
+    // Near-misses of private keys are not private: only exact names match.
+    `${SHARE}?id=42&tokenish=1&Tokens=2&api_key=3&ref_id=4#section`,
+  ]) {
+    assert.equal(sanitizeShareLink(url), url);
+  }
 });
 
 // ── Keyboard composition ─────────────────────────────────────────────────────

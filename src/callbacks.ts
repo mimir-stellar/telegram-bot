@@ -19,6 +19,7 @@
 import { InlineKeyboard, type Bot, type Context } from "grammy";
 import type { InlineKeyboardMarkup } from "grammy/types";
 
+import { messagesFor } from "./i18n.js";
 import {
   handleBroadcastCallback,
   handleConfirmationsCallback,
@@ -39,7 +40,27 @@ import { statusMessage } from "./commands/status.js";
 import { eventsMessage, eventsPage, resolveRecentEvents } from "./commands/events.js";
 import { pageKeyboard, parsePaginationCallback } from "./notifications/pagination.js";
 import type { CommandDeps } from "./commands/registry.js";
-import { TELEGRAM_OPTIONS, isChatAllowed, isOperator, safeAnswerCallback } from "./commands/runtime.js";
+import {
+  TELEGRAM_OPTIONS,
+  classifyCallbackError,
+  extractCallbackLogIds,
+  formatCallbackErrorLog,
+  isChatAllowed,
+  isOperator,
+  safeAnswerCallback,
+  type CallbackErrorLogParams,
+  type CallbackLogIds,
+} from "./commands/runtime.js";
+
+export {
+  CALLBACK_PAUSE_CANCEL,
+  CALLBACK_PAUSE_CONFIRM,
+  classifyCallbackError,
+  extractCallbackLogIds,
+  formatCallbackErrorLog,
+  type CallbackErrorLogParams,
+  type CallbackLogIds,
+};
 
 // ── Callback payload validation ──────────────────────────────────────────────
 
@@ -50,7 +71,9 @@ export type CallbackActionType =
   | "help"
   | "pause"
   | "resume"
-  | "broadcast";
+  | "broadcast"
+  | "confirmations"
+  | "events_page";
 
 export interface ValidCallbackAction {
   type: CallbackActionType;
@@ -76,7 +99,121 @@ export const CALLBACK_UNAUTHORIZED_FEEDBACK = "Unauthorized: operator only";
 export const CALLBACK_CHAT_UNAUTHORIZED_FEEDBACK = "Unauthorized: chat not allowed";
 
 function isKnownAction(val: string): val is CallbackActionType {
-  return ["menu", "status", "contracts", "help", "pause", "resume", "broadcast"].includes(val);
+  return [
+    "menu",
+    "status",
+    "contracts",
+    "help",
+    "pause",
+    "resume",
+    "broadcast",
+    "confirmations",
+  ].includes(val);
+}
+
+/** Maximum digits for JavaScript Number.MAX_SAFE_INTEGER (9,007,199,254,740,991 has 16 digits). */
+export const MAX_CANONICAL_NUMERIC_DIGITS = 16;
+
+/**
+ * Returns true if a value represents a canonical non-negative decimal numeric identifier:
+ * - Pure decimal digits without leading signs ('+123' and '-123' are rejected)
+ * - No redundant leading zeros ('0' is allowed; '01', '00' are rejected)
+ * - Safe integer range: 0 <= n <= Number.MAX_SAFE_INTEGER (9,007,199,254,740,991)
+ * - At most 16 decimal digits (avoiding overlong decimal IDs)
+ */
+export function isCanonicalNumericId(value: unknown): boolean {
+  if (typeof value === "number") {
+    return Number.isSafeInteger(value) && value >= 0 && !Object.is(value, -0);
+  }
+  if (typeof value === "bigint") {
+    return value >= 0n && value <= BigInt(Number.MAX_SAFE_INTEGER);
+  }
+  if (typeof value !== "string") {
+    return false;
+  }
+  if (!/^\d+$/.test(value)) {
+    return false;
+  }
+  if (value.length > 1 && value.startsWith("0")) {
+    return false;
+  }
+  if (value.length > MAX_CANONICAL_NUMERIC_DIGITS) {
+    return false;
+  }
+  const num = Number(value);
+  return Number.isSafeInteger(num) && num >= 0 && String(num) === value;
+}
+
+/**
+ * Returns true if a value represents a noncanonical numeric identifier:
+ * - Leading signs ('+123', '-123', '+0', '-0')
+ * - Overlong decimal IDs with redundant leading zeros ('0123', '00')
+ * - Unsafe integers exceeding Number.MAX_SAFE_INTEGER ('9007199254740992')
+ * - Overlong decimal strings exceeding 16 digits ('99999999999999999999999999999')
+ * - Non-decimal representations like scientific notation, hex, octal, binary, or floats
+ *   ('1e5', '0x10', '1.5')
+ *
+ * Returns false for:
+ * - Canonical decimal IDs ('0', '42', '9007199254740991')
+ * - Non-numeric strings that do not represent numbers ('refresh', 'view', 'lx9abc_1_def')
+ */
+export function isNoncanonicalNumericId(value: unknown): boolean {
+  if (typeof value === "number") {
+    return !Number.isSafeInteger(value) || value < 0 || Object.is(value, -0);
+  }
+  if (typeof value === "bigint") {
+    return value < 0n || value > BigInt(Number.MAX_SAFE_INTEGER);
+  }
+  if (typeof value !== "string") {
+    return false;
+  }
+  if (value.length === 0) {
+    return false;
+  }
+  // Disallow leading signs (+ or -)
+  if (/^[+-]/.test(value)) {
+    return true;
+  }
+  // Pure digits: check if it violates canonical decimal rules
+  if (/^\d+$/.test(value)) {
+    return !isCanonicalNumericId(value);
+  }
+  // Disallow hex, octal, binary prefixes when digits/hex follow
+  if (/^0[xXbBoO][0-9a-zA-Z]+$/.test(value)) {
+    return true;
+  }
+  // Disallow floating point decimal representations
+  if (/^\d+\.\d+$/.test(value)) {
+    return true;
+  }
+  // Disallow scientific notation
+  if (/^\d+[eE][+-]?\d+$/.test(value)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Recursively inspect an object or array for any noncanonical numeric identifier values.
+ */
+export function hasNoncanonicalNumericField(obj: unknown): boolean {
+  if (obj === null || typeof obj !== "object") {
+    return false;
+  }
+  if (Array.isArray(obj)) {
+    for (const item of obj) {
+      if (hasNoncanonicalNumericField(item)) return true;
+    }
+    return false;
+  }
+  for (const value of Object.values(obj as Record<string, unknown>)) {
+    if (typeof value === "number" || typeof value === "bigint" || typeof value === "string") {
+      if (isNoncanonicalNumericId(value)) return true;
+    } else if (typeof value === "object" && value !== null) {
+      if (hasNoncanonicalNumericField(value)) return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -428,6 +565,34 @@ export async function handleCallbackQuery(
 
       case "broadcast": {
         await handleBroadcastCallback(ctx, deps, action.raw);
+        break;
+      }
+
+      case "events_page": {
+        const chatId = ctx.chat?.id;
+        if (chatId === undefined || !isChatAllowed(config.allowedChatIds, chatId)) {
+          await safeAnswerCallback(ctx, config, {
+            text: CALLBACK_FALLBACK_FEEDBACK,
+            show_alert: false,
+          });
+          break;
+        }
+        const summaries = resolveRecentEvents(deps);
+        const { pageIndex, totalPages } = eventsPage(summaries, action.page ?? 0);
+        const text = eventsMessage(config, summaries, pageIndex);
+        const keyboard =
+          totalPages > 1 ? pageKeyboard("events", pageIndex, totalPages) : undefined;
+        if (ctx.callbackQuery?.message) {
+          await updateOrReplyMessage(ctx, text, keyboard);
+        } else {
+          await ctx.api.sendMessage(config.chatId, text, {
+            ...TELEGRAM_OPTIONS,
+            ...(keyboard ? { reply_markup: keyboard } : {}),
+          });
+        }
+        await safeAnswerCallback(ctx, config, {
+          text: totalPages > 0 ? `Page ${pageIndex + 1}/${totalPages}` : "No recent events",
+        });
         break;
       }
 

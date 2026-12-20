@@ -196,9 +196,9 @@ test("mergeReplayChunksToJsonl streams long histories with bounded memory", asyn
 test("runReplayCli --merge-chunks merges JSONL and mimir-replay-v1 JSON chunk files to --out", async () => {
   const dir = await createTempDataDir("replay-merge-");
   try {
-    const jsonlChunkPath = path.join(dir, "chunk1.jsonl");
-    const jsonChunkPath = path.join(dir, "chunk2.json");
-    const outPath = path.join(dir, "merged.jsonl");
+    const jsonlChunkPath = dir.file("chunk1.jsonl");
+    const jsonChunkPath = dir.file("chunk2.json");
+    const outPath = dir.file("merged.jsonl");
 
     const jsonlContent = [
       JSON.stringify({ type: "header", format: "mimir-replay-jsonl-v1", version: 1 }),
@@ -323,7 +323,7 @@ test("mergeReplayChunksToJsonl handles empty chunk list cleanly", async () => {
 test("mergeReplayChunkFilesToJsonl fails cleanly on malformed JSONL line", async () => {
   const dir = await createTempDataDir("replay-merge-bad-");
   try {
-    const badPath = path.join(dir, "bad.jsonl");
+    const badPath = dir.file("bad.jsonl");
     await writeFile(badPath, '{"type":"event","ledger":10,"name":"x","source":"market"}\n{not-json}\n', "utf8");
 
     await assert.rejects(

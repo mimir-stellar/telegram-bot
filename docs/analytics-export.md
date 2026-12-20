@@ -21,6 +21,15 @@ From code, `buildAnalyticsSummary(events, { bucket })` and
 `serializeAnalyticsSummary(summary)` in `src/stellar/analytics-export.ts` give
 the same document.
 
+## Challenger leaderboard
+
+`buildLeaderboard(events, { limit })` in `src/stellar/leaderboard.ts` derives
+challenger stake, net winnings and win counts from `challenger_paid` events.
+Before aggregation it uses the canonical `eventKey` identity to ignore repeated
+records, so a replayed event contributes only once. If an event has no usable
+key, it is retained and counted on every occurrence; its identity is unknown,
+so the reducer does not guess whether it is a duplicate.
+
 ## Contract
 
 The schema is [`docs/schemas/analytics-summary.schema.json`](schemas/analytics-summary.schema.json).

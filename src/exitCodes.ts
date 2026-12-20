@@ -35,14 +35,24 @@
  * │      │                     │ supervisor can restart it with a clean     │
  * │      │                     │ slate (fresh RPC connection, reset         │
  * │      │                     │ backoff). The cursor is safe.              │
+ * ├──────┼─────────────────────┼────────────────────────────────────────────┤
+ * │ 130  │ EXIT_SIGINT_FORCED  │ Second SIGINT during drain: forced exit    │
+ * │      │                     │ before graceful teardown completes. Treat │
+ * │      │                     │ as an operator-requested stop, not a crash. │
+ * ├──────┼─────────────────────┼────────────────────────────────────────────┤
+ * │ 143  │ EXIT_SIGTERM_FORCED │ Second SIGTERM during drain: forced exit   │
+ * │      │                     │ before graceful teardown completes. Treat │
+ * │      │                     │ as an operator-requested stop, not a crash. │
  * └──────┴─────────────────────┴────────────────────────────────────────────┘
  *
- * Exit code 3 is the only one that is *expected* to be retried automatically.
- * Codes 1 and 2 should trigger an alert before any automatic retry.
+ * Exit code 3 is the only application failure expected to be retried
+ * automatically. Codes 1 and 2 should trigger an alert before any retry.
+ * Codes 130 and 143 follow the POSIX 128+signal convention and mean an
+ * operator interrupted an in-progress drain a second time. Supervisors should
+ * classify them as intentional stops (no crash alert or failure loop); restart
+ * only when their explicit policy says to restart after operator stops.
  *
- * Node reserves codes 5–12 for its own fatal errors (V8 OOM, etc.). Codes
- * 128+N are POSIX signal-death conventions. Staying below 64 keeps us
- * well clear of both.
+ * Node reserves codes 5–12 for its own fatal errors (V8 OOM, etc.).
  */
 
 export const EXIT_OK = 0;
@@ -50,3 +60,12 @@ export const EXIT_ERROR = 1;
 export const EXIT_BAD_TOKEN = 2;
 export const EXIT_RPC_PERSISTENT = 3;
 export const EXIT_USAGE = 4;
+export const EXIT_SIGINT_FORCED = 130;
+export const EXIT_SIGTERM_FORCED = 143;
+
+/** POSIX-style exit status for the second signal received during shutdown. */
+export function forcedSignalExitCode(signal: "SIGINT" | "SIGTERM"): number {
+  if (signal === "SIGINT") return EXIT_SIGINT_FORCED;
+  if (signal === "SIGTERM") return EXIT_SIGTERM_FORCED;
+  throw new Error(`Unsupported forced-shutdown signal: ${signal}`);
+}

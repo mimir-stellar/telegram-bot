@@ -28,6 +28,7 @@ import "./contracts.js";
 import "./filters.js";
 import "./health.js";
 import "./preview.js";
+import "./categories.js";
 import "./stats.js";
 import "./pause.js";
 import "./resume.js";
@@ -58,14 +59,19 @@ export function validateCommandCatalogue(options?: CommandConsistencyOptions): v
 }
 
 export {
+  CommandConsistencyError,
   commandAvailabilityReport,
+  commandMenus,
   commandMetadata,
   commandModule,
   defineCommand,
+  findCommandConsistencyIssues,
   formatCommandAvailabilityReport,
   registeredCommands,
   validateCommandConsistency,
   visibleCommandMetadata,
+  type CommandConsistencyIssue,
+  type CommandConsistencyOptions,
   type CommandAvailabilityCheck,
   type CommandAvailabilityCheckResult,
   type CommandAvailabilityEntry,
@@ -109,6 +115,12 @@ export { menuCommand, menuKeyboard, menuMessage } from "./menu.js";
 export { pauseCommand, pauseMessage, PAUSE_PROMPT } from "./pause.js";
 export { previewCommand } from "./preview.js";
 export {
+  CategoryCounter,
+  categoriesCommand,
+  categoriesMessage,
+  createCategoryCounter,
+} from "./categories.js";
+export {
   statsCommand,
   statsMessage,
   statsSnapshotFromDeps,
@@ -140,3 +152,6 @@ export {
   digestPreviewCommand,
   DIGEST_PREVIEW_UNAVAILABLE,
 } from "./digest-preview.js";
+export { followCommand, followQuotaMessage } from "./follow.js";
+export { unfollowCommand } from "./unfollow.js";
+export { followsCommand } from "./follows.js";

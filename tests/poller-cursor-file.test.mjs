@@ -109,7 +109,7 @@ test("pause/resume is bounded during an in-flight scan and restart reloads versi
     assert.equal(second.status().targets[1].cursor, "456-0");
   } finally {
     second.stop();
-    await rm(directory, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -148,7 +148,7 @@ test("unsupported cursor versions fall back to a cold start", async () => {
     assert.equal(poller.status().targets[1].cursor, null);
   } finally {
     poller.stop();
-    await rm(directory, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -186,7 +186,7 @@ test("RPC failures are bounded and redact the configured bot token in status", a
     console.error = originalError;
     poller.stop();
     await waitForCursorRewrite(cursorFile, originalUpdatedAt);
-    await rm(directory, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -210,6 +210,6 @@ test("poller reports an unwritable persistent volume and keeps running", async (
     assert.ok(typeof status.persistentVolumeError === "string" && status.persistentVolumeError.length > 0);
   } finally {
     poller.stop();
-    await rm(directory, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });

@@ -513,6 +513,6 @@ test("poller flags unsupported contract version combinations before live polling
     assert.equal(warningLog.meta.fallbackVersion, "v1");
   } finally {
     Logger.warn = origWarn;
-    await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    await rm(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }).catch(() => {});
   }
 });

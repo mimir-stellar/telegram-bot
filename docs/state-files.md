@@ -15,6 +15,10 @@ Operational reference describing all on-disk state files maintained by the Mimir
 | **Archive Manifest File** | `ARCHIVE_MANIFEST_FILE` | `./data/archive.manifest.json` | `src/stellar/archive.ts` | Atomic (write temporary file `${ARCHIVE_MANIFEST_FILE}.tmp` then rename) | Archive verification reports the manifest as missing; exported archives without a manifest cannot be verified and must be re-exported. | Verification fails closed with a manifest-parse error; the corrupt manifest is never used to accept records. Re-export to regenerate. |
 | **Status Snapshot File** | `STATUS_FILE` | `./data/status.json` | `src/status.ts` | Atomic (write temporary file `${STATUS_FILE}.tmp` then rename) | Harmless to poller loop. Recreated atomically on the next poll cycle. CLI `--status` command will fail to find status until rewritten. | Overwritten atomically on the next poll cycle. External tools or CLI reading corrupt file before next cycle encounter parse errors. |
 | **Instance Lock File** | `INSTANCE_LOCK_FILE` | `./data/poller.lock` | `src/instanceLock.ts` | Exclusive file creation (`O_EXCL` / `wx` flag via `open`) | Poller will re-acquire lock on next startup if no other instance holds it. During runtime, removal removes concurrency protection against double instances. | Stale or unparseable lock payload (non-JSON, bad schema, or dead PID) is warned and automatically unlinked by next acquiring instance. |
+| **Digest Delivery Journal** | `DIGEST_DELIVERY_FILE` | `./data/digest-delivery.jsonl` | `src/notifications/schedule.ts` | Append with fsync (`open` with `"a"` and `handle.sync()`), atomic compaction | Treated as empty delivery journal on startup. Incomplete multi-page digests start fresh without prior recovery checkpoints. | Malformed or torn lines are safely skipped on read; valid recovery records are retained. |
+| **Send Journal File** | `SEND_JOURNAL_FILE` | `./data/send-journal.jsonl` | `src/notifications/send-journal.ts` | Append (`open(..., "a")` + `fsync`) and bounded atomic compaction (`${SEND_JOURNAL_FILE}.tmp` -> rename) | Treated as empty on boot; no crash-recovery `maybeSent` intents are loaded. | Malformed JSONL lines are skipped rather than failing startup. |
+| **Aggregate Scan Checkpoint** | N/A (caller specified) | `./data/aggregate-checkpoint.json` | `src/stellar/aggregate-checkpoint.ts` | Atomic (write temporary file `${filePath}.tmp` then rename) | Treated as fresh scan: scan reducer starts without prior aggregates or deduplication window. | Rejected with `AggregateScanCheckpointError` on load. Callers can quarantine or re-run scan. |
+| **Event Archive Files** | None (configured directory) | `./data/events/events-*.jsonl` | `src/stellar/archive.ts` | Append to rotating files with `0o600` permissions and explicit `schemaVersion: 1` | Historical archived records prior to deletion are lost. New files created on next append. | Malformed records or unsupported schema versions raise `MalformedArchiveRecordError` or `UnsupportedArchiveVersionError`; `retainCommitted` yields prior valid records. |
 | **Operational JSONL Log** *(optional)* | `LOG_FILE` (`LOG_FILE_MAX_BYTES`, `LOG_FILE_MAX_FILES`) | Disabled unless `LOG_FILE` is set (10 MiB, 5 files) | `src/logger.ts` | Serialized append with size rotation (`<LOG_FILE>` + `.1`..`.N-1`) | Recreated on the next log emission; rotated history is not restored. | Malformed historical lines are ignored by rotation; disk failures are reported distinctly on stderr and counted in `Logger.getJsonlStats()`. |
 
 ---
@@ -29,6 +33,9 @@ Operational reference describing all on-disk state files maintained by the Mimir
 - **Corrupt**: If JSON is invalid or fails schema validation (or references an unsupported future schema version), `quarantineCorruptCursorFile` moves the corrupt file aside to `${cursorFile}.corrupt.<timestamp>` and starts cold.
 - **Recovery Generation & Rollback Detection**: Includes a monotonic `recoveryGeneration` counter. On boot, poller compares this generation and target ledger positions against companion backup metadata (`${cursorFile}.backup-meta.json` or `${cursorFile}.bak`). If an older backup has replaced the live cursor without explicit operator acknowledgement (`ACKNOWLEDGE_CURSOR_REPLAY=true` or restore `--ack-replay`), startup is aborted to prevent unintended duplicate notification delivery.
 - **Recovery History**: Retains an optional, additive `recoveryHistory` array (bounded to the 20 most-recent entries) recording automatic floor rewinds (`floor_rewind`), operator restores (`restore`), and corrupt-file quarantines (`quarantine`) with UTC timestamp, reason, and before/after position metadata only (no event payloads, event IDs, or secrets). Malformed history entries are dropped on load without discarding resume positions.
+- **Corrupt**: If JSON is invalid or fails schema validation (or references an unsupported future schema version), `quarantineCorruptCursorFile` moves the corrupt file aside to `${cursorFile}.corrupt.<timestamp>`, sets `cursorLoadError.code = "CURSOR_CORRUPT_JSON"`, and starts cold.
+- **Permission / Operational Failure**: If reading the cursor directory or file fails with `EACCES`, `EPERM`, `EROFS`, or another operational I/O error (not `ENOENT`), the poller and `cursor-cli` preserve all existing files without quarantining or overwriting them, and surface a distinct stable diagnostic (`CURSOR_PERMISSION_DENIED` / `cursor_permission_denied`, or `CURSOR_IO_ERROR` / `cursor_read_failed`).
+- **Corrupt**: If JSON is invalid, contains duplicate target definitions, fails schema validation, or references an unsupported future schema version, `quarantineCorruptCursorFile` moves the corrupt file aside to `${cursorFile}.corrupt.<timestamp>` without mutating in-memory cursor state and starts cold. Offline `npm run cursor -- backup|restore` commands also reject duplicate target definitions with a specific validation error while preserving the original file.
 
 ### 2. Cursor Backup Copy & Backup Metadata
 - **Writer Module**: [`src/poller.ts`](../src/poller.ts) (`saveCursors`), [`src/cursor-cli.ts`](../src/cursor-cli.ts) (`backupCursor`)
@@ -79,6 +86,36 @@ Operational reference describing all on-disk state files maintained by the Mimir
 - **Deleted**: Frees lock if deleted while stopped. If deleted while running, secondary processes could race.
 - **Corrupt**: Stale lock cleanup checks whether PID is running; if file cannot be parsed or PID is dead/unresponsive, the lock is unlinked and reclaimed.
 
+### 8. Digest Delivery Journal (`DIGEST_DELIVERY_FILE`)
+- **Writer Module**: [`src/notifications/schedule.ts`](../src/notifications/schedule.ts) (`FileDigestDeliveryStore`)
+- **Default Path**: `./data/digest-delivery.jsonl`
+- **Write Pattern**: Append-only (`open` with `"a"` and `handle.sync()`) with JSONL lines for `intent`, `confirmed`, `failed`, and `completed`. Compacted atomically (`.tmp` then rename) once settled digests exceed entry or byte thresholds.
+- **Deleted**: If missing, treated as empty journal on boot.
+- **Corrupt**: Reading skips malformed/torn lines without failing. Uncorrupted checkpoints and outcomes remain readable.
+- **Recovery Role**: Persists page-level outcomes per destination for multi-page digests. On restart, confirmed pages are skipped to prevent duplicate delivery, and uncertain in-flight sends are surfaced and reported.
+### 8. Send Journal File (`SEND_JOURNAL_FILE`)
+- **Writer Module**: [`src/notifications/send-journal.ts`](../src/notifications/send-journal.ts) (`createSendJournal`), also used by [`src/notifications/notifier.ts`](../src/notifications/notifier.ts)
+- **Default Path**: `./data/send-journal.jsonl` (configured via `DEFAULTS.sendJournalFile` in [`src/config.ts`](../src/config.ts); empty disables)
+- **Write Pattern**: Append-only JSONL with `fsync` per entry (`intent` before send, `done` with optional `chatId`, `topicId`, and `outcome` after send), compacted atomically via `${sendJournalFile}.tmp` -> `${sendJournalFile}`.
+- **Per-Destination Recovery**: Intents and outcomes are keyed by `(id, chatId, topicId)` (with legacy destination-less entries keyed by `id`). On crash recovery, `loadPending()` / `loadPendingForEvent(id)` returns only unfinished destinations so already-completed chats/topics are not re-sent.
+- **Corrupt**: Torn or unparseable JSONL lines are skipped on read without failing the journal.
+### 8. Send Journal File (`SEND_JOURNAL_FILE`)
+- **Writer Module**: [`src/notifications/send-journal.ts`](../src/notifications/send-journal.ts) (`createSendJournal`)
+- **Default Path**: `./data/send-journal.jsonl` (configured via `DEFAULTS.sendJournalFile` in [`src/config.ts`](../src/config.ts); empty disables)
+- **Write Pattern**: Append-only JSONL with `fsync` per entry, compacted atomically when exceeding `DEFAULT_SEND_JOURNAL_MAX_ENTRIES` (`1000`) or `DEFAULT_SEND_JOURNAL_MAX_BYTES` (`1000000`).
+- **Orphan Recovery**: Pending `intent` entries record `chatId` and `networkPassphrase`. On startup, `classifyPending` identifies orphaned entries whose route was removed/changed (`removed_route`) or whose network identity changed (`network_changed`). Orphaned entries are never silently replayed; `recoverOrphans` (or `onOrphanedJournalEntry` in `PollerDeps`) requires an explicit `discard` or `reroute` decision.
+### 8. Send Journal File (`SEND_JOURNAL_FILE`)
+- **Writer Module**: [`src/notifications/send-journal.ts`](../src/notifications/send-journal.ts) (`createSendJournal`)
+- **Default Path**: `./data/send-journal.jsonl` (configured via `DEFAULTS.sendJournalFile` in [`src/config.ts`](../src/config.ts); empty disables)
+- **Write Pattern**: Append-only JSONL with `fsync` per entry (`intent`, `done`, `error`), compacted atomically when exceeding `DEFAULT_SEND_JOURNAL_MAX_ENTRIES` (`1000`) or `DEFAULT_SEND_JOURNAL_MAX_BYTES` (`1000000`).
+- **Error Sanitization**: Failed sends recorded via `recordError` sanitize Telegram/transport errors with `sanitizeTelegramError` (`src/notifications/notifier.ts`), retaining stable `errorCode` values for operator triage while redacting credentials/tokens and clamping `errorDescription` to `DEFAULT_MAX_LEN` (`240`) characters.
+### 8. Aggregate Scan Checkpoint File
+- **Writer Module**: [`src/stellar/aggregate-checkpoint.ts`](../src/stellar/aggregate-checkpoint.ts) (`saveAggregateScanCheckpoint`, `saveVolumeSeriesCheckpoint`, `saveResolutionLatencyCheckpoint`)
+- **Default Path**: Optional operator / caller specified path (e.g. `./data/aggregate-checkpoint.json`).
+- **Write Pattern**: Atomic write-then-rename (`${filePath}.tmp` -> `${filePath}`) on completed scan page boundaries.
+- **Recovery Role**: Persists versioned, bounded reducer state (running volume sums, pending claim creations/resolutions, and a bounded recent event ID dedup window) to allow long-running chain scans to pause and resume without double-counting overlapping replay pages.
+- **Deleted**: Treated as a fresh start; scan commences from its configured start ledger or cursor without resuming prior aggregates.
+- **Corrupt**: Throws typed error (`AggregateScanCheckpointError`, `VolumeSeriesCheckpointError`, or `ResolutionLatencyCheckpointError`) detailing the format or syntax error rather than corrupting state.
 ### 8. Event Archive Files
 - **Writer Module**: [`src/stellar/archive.ts`](../src/stellar/archive.ts) (`createEventArchive`, `readArchive`)
 - **Default Path**: Configured archive directory (`events-<timestamp>-<index>.jsonl`)

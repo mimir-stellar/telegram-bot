@@ -103,6 +103,7 @@ The queue is strictly bounded across every dimension:
 
 ---
 
+## Offline Inspection CLI (`src/dlq-cli.ts`)
 ## Capacity Utilization Gauge
 
 The queue exposes a bounded capacity gauge for dashboards and alerting. It reports only counts and never message bodies (`text`) or error text, so it is safe to publish to metrics backends.
@@ -116,7 +117,9 @@ The queue exposes a bounded capacity gauge for dashboards and alerting. It repor
 * When the queue is **disabled** (`DEAD_LETTER_FILE` unset or empty, or the queue is otherwise turned off), the gauge reports `used: 0`, `max: 0`, and `utilization: 0`. A disabled queue never parks entries, so the gauge reads as idle rather than as an error, and no division by zero occurs.
 * `utilization` is clamped to `1` so that transient overshoot never reports above full capacity.
 
-## Offline Inspection CLI (`src/dlq-cli.ts`)
+---
+
+## Operator Inspection with `jq`
 
 Operators can inspect and purge `DEAD_LETTER_FILE` offline without contacting Stellar or Telegram:
 
@@ -139,8 +142,40 @@ Diagnostics and errors are written to `stderr`, keeping `stdout` clean and machi
 | `4` | Dead-letter file access or I/O failure (e.g. permission denied or directory path) |
 
 ---
+## Incident Bundle Export (`src/dlq-cli.ts`)
+
+Operators can export a redacted incident bundle containing queue metadata and stable reason codes while omitting bot credentials, raw message text, and private destination identifiers:
+
+```bash
+npx tsx src/dlq-cli.ts bundle --file data/dead-letter.json --out /tmp/dlq-incident.json
+```
+## Resumable Operator Recovery (`src/dlq-cli.ts`)
+
+Operators can run bounded, interruptible dead-letter recovery using a persisted checkpoint:
+
+```bash
+# Dry-run recovery plan (no disk writes)
+npx tsx src/dlq-cli.ts recover --file data/dead-letter.json --source market --limit 10
+
+# Execute bounded recovery and persist a checkpoint
+npx tsx src/dlq-cli.ts recover --file data/dead-letter.json --source market --limit 10 --yes
+```
+
+If interrupted (by `--limit`, `AbortSignal`, or process exit), the checkpoint stores a bounded list of acknowledged entry IDs (`DEAD_LETTER_CHECKPOINT_MAX_IDS = 500`) so subsequent runs resume without reprocessing already-acknowledged entries.
+## Operator Inspection CLI (`src/dlq-cli.ts`)
+
+Operators can inspect queue status and entries offline without editing JSON by hand:
+
+```bash
+# Destination-safe summary (counts and reason categories only; omits message text and chat ids)
+npx tsx src/dlq-cli.ts status [--file PATH] [--json]
+
+# List parked entries (chat ids redacted)
+npx tsx src/dlq-cli.ts list [--file PATH] [--json]
+```
 
 ## Operator Inspection with `jq`
+## Operator Inspection with `dlq` CLI and `jq`
 
 Operators can inspect and purge the queue offline with `npm run dlq -- <list|show <id>|purge>`.
 
@@ -205,3 +240,86 @@ However, manual deletion or clearing of `DEAD_LETTER_FILE` is appropriate in the
    ```bash
    echo '{"version":1,"updatedAt":"'$(date -u +"%Y-%m-%dT%H:%M:%SZ")'","entries":[]}' > data/dead-letter.json
    ```
+
+---
+
+## CLI Inspection and Management (`npm run dlq`)
+
+The `dlq` CLI gives operators an offline way to inspect, purge, and plan replays without
+touching Telegram or mutating chain state.
+
+```
+npm run dlq -- <subcommand> [--file PATH] [--json]
+```
+
+All subcommands redact raw chat IDs and scrub secrets from their output.
+
+### `list` — Show all parked entries
+
+```bash
+npm run dlq -- list
+npm run dlq -- list --chat-id "-1001234567890"
+npm run dlq -- list --json
+```
+
+Prints every entry in the queue with its ID, source, ledger, event name, attempt count, and
+redacted last error. `--json` emits machine-readable JSON.
+
+### `show <id>` — Inspect a single entry
+
+```bash
+npm run dlq -- show market:123456:MarketCreated:a1b2c3d4
+```
+
+Prints the full entry including the formatted message body.
+
+### `purge` — Remove entries (dry-run by default)
+
+```bash
+# Dry-run: see what would be removed without changing anything
+npm run dlq -- purge
+
+# Commit: atomically remove all entries
+npm run dlq -- purge --yes
+
+# Remove only entries older than 2 days
+npm run dlq -- purge --older-than 2d --yes
+```
+
+Without `--yes` the command prints what it would do and exits without touching the file.
+
+### `replay` — Dry-run replay plan grouped by destination
+
+```bash
+npm run dlq -- replay
+npm run dlq -- replay --chat-id "-1001234567890"
+npm run dlq -- replay --json
+```
+
+Reads the queue and produces a plan showing which entries would be sent on the next replay
+cycle, grouped by destination (redacted chat ID). No Telegram requests are made and the
+queue file is not modified.
+
+Each entry is classified as:
+
+- **eligible** — `attempts < maxAttempts`; would be replayed.
+- **ineligible** — `attempts >= maxAttempts`; already exhausted and would be dropped on the
+  next flush rather than sent.
+
+Example output:
+
+```
+[dlq] replay plan (dry-run): 3 eligible, 1 ineligible, 4 total — no Telegram requests made
+
+  destination: ***4567890
+    eligible (3):
+      market:101:claim_created:a1b2c3d4  source=market  ledger=101  event=claim_created  attempts=1  reason=attempt 1/9 remaining
+      market:102:claim_created:b2c3d4e5  source=market  ledger=102  event=claim_created  attempts=2  reason=attempt 2/9 remaining
+      squad:200:claim_cancelled:c3d4e5f6  source=squad   ledger=200  event=claim_cancelled attempts=1  reason=attempt 1/9 remaining
+    ineligible (1):
+      market:50:claim_created:00000001   source=market  ledger=50   event=claim_created  attempts=10 reason=exhausted after 10 attempt(s) (max 10)
+```
+
+The `replay` subcommand does not accept `--yes` or `--older-than`; it is always a read-only
+plan. To actually flush the queue, the bot must be running (flushes happen automatically at
+the start of each poll cycle).

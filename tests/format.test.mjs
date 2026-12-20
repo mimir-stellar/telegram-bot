@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createNotifier } from "../dist/bot.js";
-import { escapeMd, formatEvent, splitTelegramMessage, TELEGRAM_MAX_MESSAGE_LENGTH } from "../dist/notifications/format.js";
+import { clip, escapeMd, formatEvent, splitTelegramMessage, TELEGRAM_MAX_MESSAGE_LENGTH } from "../dist/notifications/format.js";
 import { formatUsdc } from "../dist/stellar/decode.js";
 import { marketEvent, squadEvent } from "./helpers/events.mjs";
 
@@ -169,6 +169,15 @@ test("oversized event fields are clipped safely before MarkdownV2 escaping", () 
 
   assert.equal(message, expectedMessage);
   assert.equal(message.length < 4096, true);
+});
+
+test("clip respects limits smaller than two characters", () => {
+  assert.equal(clip("hello", 0), "");
+  assert.equal(clip("hello", 1), "…");
+  assert.equal(clip("  hello  ", 1), "…");
+  // normal limits keep ellipsis behavior
+  assert.equal(clip("hello", 2), "h…");
+  assert.equal(clip("hello", 5), "hello");
 });
 
 test("oversized squad questions are clipped without splitting emoji", () => {

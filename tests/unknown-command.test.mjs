@@ -371,3 +371,142 @@ test("known commands are never intercepted by the unknown-command fallback", asy
     );
   }
 });
+
+// ---------------------------------------------------------------------------
+// Locale: unknownCommandReply uses the message catalogue
+// ---------------------------------------------------------------------------
+
+import {
+  EN_MESSAGES,
+  ES_MESSAGES,
+  UNKNOWN_COMMAND_MESSAGES,
+} from "../dist/i18n.js";
+
+test("unknownCommandReply with no locale returns English with suggestion", () => {
+  const reply = unknownCommandReply("hlep", "help");
+  assert.equal(reply, EN_MESSAGES.unknownCommandMessages.withSuggestion("hlep", "help"));
+  assert.ok(reply.includes("/hlep"));
+  assert.ok(reply.includes("/help"));
+});
+
+test("unknownCommandReply with no locale returns English without suggestion", () => {
+  const reply = unknownCommandReply("xyzzy", null);
+  assert.equal(reply, EN_MESSAGES.unknownCommandMessages.noSuggestion("xyzzy"));
+  assert.ok(reply.includes("/xyzzy"));
+  assert.ok(reply.includes("/help"));
+});
+
+test("unknownCommandReply with locale=en returns English strings", () => {
+  assert.equal(
+    unknownCommandReply("hlep", "help", "en"),
+    EN_MESSAGES.unknownCommandMessages.withSuggestion("hlep", "help"),
+  );
+  assert.equal(
+    unknownCommandReply("xyzzy", null, "en"),
+    EN_MESSAGES.unknownCommandMessages.noSuggestion("xyzzy"),
+  );
+});
+
+test("unknownCommandReply with locale=es returns Spanish strings", () => {
+  const withSuggestion = unknownCommandReply("hlep", "help", "es");
+  const noSuggestion = unknownCommandReply("xyzzy", null, "es");
+
+  assert.equal(withSuggestion, ES_MESSAGES.unknownCommandMessages.withSuggestion("hlep", "help"));
+  assert.equal(noSuggestion, ES_MESSAGES.unknownCommandMessages.noSuggestion("xyzzy"));
+
+  // Spanish hint should contain the typed and suggested commands
+  assert.ok(withSuggestion.includes("/hlep"));
+  assert.ok(withSuggestion.includes("/help"));
+  // Spanish no-suggestion hint should reference /help
+  assert.ok(noSuggestion.includes("/xyzzy"));
+  assert.ok(noSuggestion.includes("/help"));
+  // Spanish strings must differ from English
+  assert.notEqual(withSuggestion, unknownCommandReply("hlep", "help", "en"));
+  assert.notEqual(noSuggestion, unknownCommandReply("xyzzy", null, "en"));
+});
+
+test("unknownCommandReply falls back to English for an unsupported locale", () => {
+  assert.equal(
+    unknownCommandReply("hlep", "help", "fr"),
+    EN_MESSAGES.unknownCommandMessages.withSuggestion("hlep", "help"),
+  );
+  assert.equal(
+    unknownCommandReply("xyzzy", null, "fr"),
+    EN_MESSAGES.unknownCommandMessages.noSuggestion("xyzzy"),
+  );
+});
+
+test("UNKNOWN_COMMAND_MESSAGES matches EN_MESSAGES.unknownCommandMessages exactly", () => {
+  assert.equal(
+    UNKNOWN_COMMAND_MESSAGES.withSuggestion("statu", "status"),
+    EN_MESSAGES.unknownCommandMessages.withSuggestion("statu", "status"),
+  );
+  assert.equal(
+    UNKNOWN_COMMAND_MESSAGES.noSuggestion("xyzzy"),
+    EN_MESSAGES.unknownCommandMessages.noSuggestion("xyzzy"),
+  );
+});
+
+test("Spanish unknownCommandMessages are distinct translations, not English copies", () => {
+  assert.notEqual(
+    ES_MESSAGES.unknownCommandMessages.withSuggestion("hlep", "help"),
+    EN_MESSAGES.unknownCommandMessages.withSuggestion("hlep", "help"),
+  );
+  assert.notEqual(
+    ES_MESSAGES.unknownCommandMessages.noSuggestion("xyzzy"),
+    EN_MESSAGES.unknownCommandMessages.noSuggestion("xyzzy"),
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Integration: bot honours config.locale for the unknown-command hint
+// ---------------------------------------------------------------------------
+
+test("private chat with locale=es receives a Spanish hint", async () => {
+  botClearHintState();
+  const bot = createBot({
+    config: makeConfig({ locale: "es" }),
+    status: makeStatus,
+    botInfo: FAKE_BOT_INFO,
+  });
+
+  const replies = await dispatch(bot, makeCommandUpdate({
+    chatId: 2001,
+    chatType: "private",
+    command: "hlep",
+  }));
+
+  assert.equal(replies.length, 1, "should reply once");
+  const text = replies[0].text;
+  // Spanish hint must contain the typed command and /help
+  assert.ok(text.includes("/hlep"), "Spanish hint must name the typed command");
+  assert.ok(text.includes("/help"), "Spanish hint must suggest the closest command");
+  // Must be the Spanish string (contains "quisiste" or similar Spanish phrasing)
+  assert.equal(
+    text,
+    ES_MESSAGES.unknownCommandMessages.withSuggestion("hlep", "help"),
+    "reply must be the Spanish catalogue entry",
+  );
+});
+
+test("private chat with locale=en receives an English hint", async () => {
+  botClearHintState();
+  const bot = createBot({
+    config: makeConfig({ locale: "en" }),
+    status: makeStatus,
+    botInfo: FAKE_BOT_INFO,
+  });
+
+  const replies = await dispatch(bot, makeCommandUpdate({
+    chatId: 2002,
+    chatType: "private",
+    command: "xyzzy",
+  }));
+
+  assert.equal(replies.length, 1);
+  assert.equal(
+    replies[0].text,
+    EN_MESSAGES.unknownCommandMessages.noSuggestion("xyzzy"),
+    "reply must be the English catalogue entry",
+  );
+});

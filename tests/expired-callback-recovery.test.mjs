@@ -21,13 +21,13 @@ import {
   PAUSE_CONFIRM_TTL_MS,
   CALLBACK_PAUSE_CONFIRM,
   CALLBACK_PAUSE_CANCEL,
-} from "../src/callbacks.js";
+} from "../dist/callbacks.js";
 import {
   handleBroadcastCallback,
   handleConfirmationsCallback,
   BroadcastStore,
-} from "../src/commands/broadcast.js";
-import { messagesFor, CALLBACK_MESSAGES } from "../src/i18n.js";
+} from "../dist/commands/broadcast.js";
+import { messagesFor, CALLBACK_MESSAGES } from "../dist/i18n.js";
 
 function fakeConfig(overrides = {}) {
   return {

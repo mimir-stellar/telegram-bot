@@ -13,11 +13,15 @@
  * 2. Every ScVal type maps to a stable, unambiguous textual representation with a type tag.
  * 3. Hostile nesting (deep maps/vectors, excessive keys, oversized strings/bytes) is strictly bounded.
  * 4. Strings are sanitized to prevent newline/control character injection in logs/chat.
+ * 5. Large integers are represented as decimal strings; lossy/unsafe numbers (> MAX_SAFE_INTEGER, non-finite) render as malformed.
  * 5. Depth truncation is surfaced as the stable `DEPTH_LIMIT_REASON` rather than
  *    being silently swallowed, so callers can tell a deep payload from a shallow one.
  */
 
 import { scValToNative, type rpc, type xdr } from "@stellar/stellar-sdk";
+import type { DecoderCapabilityReport } from "./decode.js";
+import { redactText } from "../redact.js";
+import type { EventQuarantine } from "./quarantine.js";
 
 // ── Bounded Limits ───────────────────────────────────────────────────────────
 
@@ -39,6 +43,19 @@ export const MAX_GENERIC_BYTES_CHARS = 64;
 /** Hard ceiling on total rendered string representation. */
 export const MAX_GENERIC_TOTAL_CHARS = 2048;
 
+/** Hard ceiling on generic unknown-event diagnostic reasons. */
+export const MAX_GENERIC_DIAGNOSTIC_LENGTH = 200;
+
+export interface DuplicateMapKeyCollision {
+  /** Bounded representation of the colliding key. */
+  key: string;
+  /** Bounded diagnostic message describing the collision. */
+  reason: string;
+}
+
+/** Maximum number of topics allowed on a single Soroban event (protocol max is 4). */
+export const MAX_GENERIC_TOPICS = 4;
+
 /**
  * Maximum nested vec/map collection depth in an event payload.
  *
@@ -57,6 +74,7 @@ export interface GenericRenderOptions {
   maxVecItems?: number;
   maxStringChars?: number;
   maxBytesChars?: number;
+  maxTopics?: number;
   /**
    * Optional quarantine instance to preserve undecodable event envelopes.
    * When provided and an event cannot be decoded cleanly (e.g. malformed XDR or unknown payload),
@@ -95,12 +113,13 @@ export interface GenericDecodedEvent {
   topicSummary: string;
   valueSummary: string;
   summary: string;
-  /** Set to {@link DEPTH_LIMIT_REASON} when collection depth exceeded the bound. */
-  reason?: string;
   payload: GenericEventPayload;
   /** Stable status code: `ok`, `unknown_event`, or `malformed_event`. */
   status: "ok" | "unknown_event" | "malformed_event";
-  /** Human-readable reason when `status` is not `ok`. */
+  /**
+   * Human-readable reason when `status` is not `ok`, or {@link DEPTH_LIMIT_REASON}
+   * when collection depth exceeded the bound.
+   */
   reason?: string;
 }
 
@@ -151,6 +170,172 @@ function scValSwitchName(val: xdr.ScVal): string {
 function scValPayload(val: xdr.ScVal): unknown {
   const raw = (val as unknown as { value?: unknown }).value;
   return typeof raw === "function" ? (raw as () => unknown).call(val) : raw;
+}
+
+// ── Duplicate Map Key Detection ──────────────────────────────────────────────
+
+function boundDiagnostic(message: string, maxLen: number = MAX_GENERIC_DIAGNOSTIC_LENGTH): string {
+  const compact = sanitizeText(message) || "unknown error";
+  const chars = Array.from(compact);
+  return chars.length <= maxLen ? compact : `${chars.slice(0, maxLen - 1).join("")}…`;
+}
+
+function normalizeMapKey(kVal: unknown): string | null {
+  if (kVal === null || kVal === undefined) return "undefined";
+  if (isScValLike(kVal)) {
+    let switchName = "";
+    try {
+      switchName = scValSwitchName(kVal);
+    } catch {
+      return null;
+    }
+    if (switchName === "scvVoid") return "undefined";
+    if (switchName === "scvMap" || switchName === "scvVec") {
+      try {
+        const toXdr = (kVal as unknown as { toXDR?: (format?: string) => unknown }).toXDR;
+        if (typeof toXdr === "function") {
+          const encoded = toXdr.call(kVal, "base64");
+          if (typeof encoded === "string") return `xdr:${encoded}`;
+          if (Buffer.isBuffer(encoded) || encoded instanceof Uint8Array) {
+            return `xdr:${Buffer.from(encoded).toString("base64")}`;
+          }
+        }
+      } catch {
+        // fall through to generic renderer
+      }
+      return renderGenericScVal(kVal, 0);
+    }
+    try {
+      const native = scValToNative(kVal);
+      if (Buffer.isBuffer(native) || native instanceof Uint8Array) {
+        return Buffer.from(native).toString("utf8");
+      }
+      return String(native);
+    } catch {
+      return null;
+    }
+  }
+  if (Buffer.isBuffer(kVal) || kVal instanceof Uint8Array) {
+    return Buffer.from(kVal).toString("utf8");
+  }
+  return String(kVal);
+}
+
+/**
+ * Inspect an ScVal (or native Map/array/object) for conflicting duplicate map
+ * keys BEFORE conversion to JavaScript objects.
+ *
+ * Returns a bounded diagnostic on the first collision found, or `null` if no
+ * duplicate map keys exist within `maxDepth`.
+ */
+export function findDuplicateMapKey(
+  val: unknown,
+  maxDepth: number = MAX_GENERIC_DEPTH,
+  depth: number = 0,
+  visited: WeakSet<object> = new WeakSet(),
+): DuplicateMapKeyCollision | null {
+  if (val === null || val === undefined || typeof val !== "object") return null;
+  if (depth >= maxDepth) return null;
+  if (visited.has(val)) return null;
+  visited.add(val);
+
+  if (isScValLike(val)) {
+    let switchName = "";
+    try {
+      switchName = scValSwitchName(val);
+    } catch {
+      return null;
+    }
+
+    if (switchName === "scvVec") {
+      try {
+        const rawItems = scValPayload(val);
+        if (Array.isArray(rawItems)) {
+          for (const item of rawItems) {
+            const collision = findDuplicateMapKey(item, maxDepth, depth + 1, visited);
+            if (collision) return collision;
+          }
+        }
+      } catch {
+        return null;
+      }
+      return null;
+    }
+
+    if (switchName === "scvMap") {
+      try {
+        const rawEntries = scValPayload(val);
+        if (!Array.isArray(rawEntries)) return null;
+        const seen = new Set<string>();
+        for (const entry of rawEntries) {
+          const e = entry as { key?: () => unknown; val?: () => unknown };
+          const kVal = typeof e.key === "function" ? e.key() : (entry as { key?: unknown }).key;
+          const vVal = typeof e.val === "function" ? e.val() : (entry as { val?: unknown }).val;
+
+          const keyCollision = findDuplicateMapKey(kVal, maxDepth, depth + 1, visited);
+          if (keyCollision) return keyCollision;
+
+          const normalizedKey = normalizeMapKey(kVal);
+          if (normalizedKey !== null) {
+            if (seen.has(normalizedKey)) {
+              const clippedKey = clipString(normalizedKey, 60);
+              return {
+                key: clippedKey,
+                reason: boundDiagnostic(`duplicate map key collision: "${clippedKey}"`),
+              };
+            }
+            seen.add(normalizedKey);
+          }
+
+          const valCollision = findDuplicateMapKey(vVal, maxDepth, depth + 1, visited);
+          if (valCollision) return valCollision;
+        }
+      } catch {
+        return null;
+      }
+      return null;
+    }
+
+    return null;
+  }
+
+  if (val instanceof Map) {
+    const seen = new Set<string>();
+    for (const [k, v] of val.entries()) {
+      const keyCollision = findDuplicateMapKey(k, maxDepth, depth + 1, visited);
+      if (keyCollision) return keyCollision;
+
+      const normalizedKey = normalizeMapKey(k);
+      if (normalizedKey !== null) {
+        if (seen.has(normalizedKey)) {
+          const clippedKey = clipString(normalizedKey, 60);
+          return {
+            key: clippedKey,
+            reason: boundDiagnostic(`duplicate map key collision: "${clippedKey}"`),
+          };
+        }
+        seen.add(normalizedKey);
+      }
+
+      const valCollision = findDuplicateMapKey(v, maxDepth, depth + 1, visited);
+      if (valCollision) return valCollision;
+    }
+    return null;
+  }
+
+  if (Array.isArray(val)) {
+    for (const item of val) {
+      const collision = findDuplicateMapKey(item, maxDepth, depth + 1, visited);
+      if (collision) return collision;
+    }
+    return null;
+  }
+
+  for (const v of Object.values(val)) {
+    const collision = findDuplicateMapKey(v, maxDepth, depth + 1, visited);
+    if (collision) return collision;
+  }
+  return null;
 }
 
 // ── Collection Depth Probe ───────────────────────────────────────────────────
@@ -830,6 +1015,10 @@ export function decodeGenericEvent(
       : rawTopics.length === 0
         ? "empty topic array"
         : `topic count ${rawTopics.length} exceeds maximum of ${maxTopics}`;
+    // Preserve the envelope before the early return, like any other undecodable event.
+    if (options?.quarantine) {
+      void options.quarantine.quarantine(event, source, reason).catch(() => {});
+    }
     const summary = `[unknown] (malformed: ${reason})`;
     return {
       source,
@@ -864,6 +1053,9 @@ export function decodeGenericEvent(
   const eventName = extractEventName(rawTopics[0]);
 
   const maxDepth = options?.maxDepth ?? MAX_GENERIC_DEPTH;
+  const depthExceeded =
+    scValCollectionDepth(event.value, maxDepth) > maxDepth ||
+    rawTopics.some((topic) => scValCollectionDepth(topic, maxDepth) > maxDepth);
   let duplicateCollision: DuplicateMapKeyCollision | null = null;
   for (const t of rawTopics) {
     duplicateCollision = findDuplicateMapKey(t, maxDepth);
@@ -953,6 +1145,8 @@ export function decodeGenericEvent(
     topicSummary,
     valueSummary,
     summary,
+    status,
+    reason,
     ...(depthExceeded ? { reason: DEPTH_LIMIT_REASON } : {}),
     payload: {
       name: "generic",
@@ -960,9 +1154,116 @@ export function decodeGenericEvent(
       topics,
       value,
       summary,
+      status,
+      reason,
       ...(depthExceeded ? { reason: DEPTH_LIMIT_REASON } : {}),
     },
   };
 }
 
+export {
+  DECODER_FINGERPRINT_VERSION,
+  fingerprintGenericEvent,
+  fingerprintDecoderOutput,
+  type SemanticFingerprint,
+} from "./decoder-fingerprint.js";
+/**
+ * Return a capability report for the generic wildcard event decoder.
+ */
+export function getGenericDecoderCapabilityReport(contractId?: string): DecoderCapabilityReport {
+  return {
+    source: "generic",
+    ...(contractId ? { contractId } : {}),
+    version: "*",
+    normalizedVersion: "*",
+    supported: true,
+    decoderKind: "generic",
+    supportedVersions: ["*"],
+    eventSchemas: [
+      {
+        name: "*",
+        expectedTopicCount: -1,
+        topicArgs: [],
+        isAdmin: false,
+      },
+    ],
+    events: ["*"],
+    adminEvents: [],
+    wildcardSupport: true,
+  };
+}
+export interface GenericDecodeExplainCheck {
+  field: string;
+  passed: boolean;
+  observedPreview: string;
+  reason?: string;
+}
+
+export interface GenericDecodeExplainResult {
+  selectedSchema: "generic:v1";
+  eventName: string;
+  accepted: boolean;
+  fieldChecks: GenericDecodeExplainCheck[];
+  rejectionReason: string | null;
+  decoded: GenericDecodedEvent;
+}
+
+function redactAndBoundGeneric(text: string, maxLen: number = 120): string {
+  return redactText(sanitizeText(text), { maxLen: Math.max(1, maxLen) });
+}
+
+/**
+ * Explain how {@link decodeGenericEvent} evaluates a single captured event.
+ * Redacts and bounds all raw values in diagnostics. Never throws.
+ */
+export function explainGenericEvent(
+  rawEvent: unknown,
+  source: string = "generic",
+  options?: GenericRenderOptions,
+): GenericDecodeExplainResult {
+  const decoded = decodeGenericEvent(rawEvent, source, options);
+  const fieldChecks: GenericDecodeExplainCheck[] = [];
+
+  const isObj = rawEvent !== null && typeof rawEvent === "object" && !Array.isArray(rawEvent);
+  fieldChecks.push({
+    field: "event",
+    passed: isObj,
+    observedPreview: isObj ? "object" : redactAndBoundGeneric(String(rawEvent)),
+    ...(!isObj ? { reason: "raw event must be a non-null object" } : {}),
+  });
+
+  const hasTopics = decoded.topics.length > 0;
+  fieldChecks.push({
+    field: "topics",
+    passed: hasTopics,
+    observedPreview: redactAndBoundGeneric(decoded.topicSummary),
+    ...(!hasTopics ? { reason: "missing or empty topic array" } : {}),
+  });
+
+  const hasEventName = decoded.eventName !== "unknown" && decoded.eventName !== "";
+  fieldChecks.push({
+    field: "topic[0]",
+    passed: hasEventName,
+    observedPreview: redactAndBoundGeneric(decoded.eventName),
+    ...(!hasEventName ? { reason: "topic[0] did not yield an event name" } : {}),
+  });
+
+  const valueMalformed = decoded.valueSummary.startsWith("malformed:");
+  fieldChecks.push({
+    field: "value",
+    passed: !valueMalformed,
+    observedPreview: redactAndBoundGeneric(decoded.valueSummary),
+    ...(valueMalformed ? { reason: redactAndBoundGeneric(decoded.valueSummary) } : {}),
+  });
+
+  const failedCheck = fieldChecks.find((c) => !c.passed);
+  return {
+    selectedSchema: "generic:v1",
+    eventName: decoded.eventName,
+    accepted: !failedCheck,
+    fieldChecks,
+    rejectionReason: failedCheck ? (failedCheck.reason ?? "invalid generic event") : null,
+    decoded,
+  };
+}
 export { adaptArchivedGenericEvent } from "./archive.js";

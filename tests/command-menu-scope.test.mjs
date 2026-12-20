@@ -12,19 +12,43 @@ import test from "node:test";
 import { registerCommandHandlers, registerCommands } from "../dist/bot.js";
 import { commandMenus } from "../dist/commands/index.js";
 
-const PUBLIC_COMMANDS = ["start", "help", "about", "status", "contracts", "health", "preview"];
+const PUBLIC_COMMANDS = [
+  "start",
+  "help",
+  "about",
+  "menu",
+  "status",
+  "events",
+  "contracts",
+  "filters",
+  "health",
+  "preview",
+  "categories",
+  "stats",
+  "follow",
+  "unfollow",
+  "follows",
+];
 const OPERATOR_COMMANDS = ["audit", "pause", "resume"];
 const ALL_COMMANDS = [
   "start",
   "help",
   "about",
+  "menu",
   "status",
+  "events",
   "audit",
   "contracts",
+  "filters",
   "health",
   "preview",
+  "categories",
+  "stats",
   "pause",
   "resume",
+  "follow",
+  "unfollow",
+  "follows",
 ];
 const FAKE_VALUE = "123456789:TEST-ONLY-FAKE_VALUE-NEVER-USE";
 

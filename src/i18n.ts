@@ -101,6 +101,23 @@ export const RESUME_MESSAGES = {
   stopped: "*Polling cannot resume* — the process is stopping\\.",
 } as const;
 
+// ── Bot: unknown-command hints ───────────────────────────────────────────────
+
+/** Plain-text replies for the unknown-command hint handler. */
+export interface UnknownCommandMessages {
+  /** Sent when a close suggestion exists. `typed` and `suggestion` are bare command names (no leading `/`). */
+  withSuggestion(typed: string, suggestion: string): string;
+  /** Sent when no close suggestion exists. `typed` is the bare command name (no leading `/`). */
+  noSuggestion(typed: string): string;
+}
+
+export const UNKNOWN_COMMAND_MESSAGES: UnknownCommandMessages = {
+  withSuggestion: (typed: string, suggestion: string): string =>
+    `Unknown command: /${typed}. Did you mean /${suggestion}?`,
+  noSuggestion: (typed: string): string =>
+    `Unknown command: /${typed}. Type /help to see available commands.`,
+};
+
 // ── Bot: callback recovery hints ────────────────────────────────────────────
 
 export interface CallbackMessages {
@@ -141,6 +158,7 @@ export const COMMAND_NAMES = [
   "filters",
   "health",
   "preview",
+  "categories",
   "stats",
   "pause",
   "resume",
@@ -165,6 +183,7 @@ export const COMMAND_DESCRIPTIONS: Readonly<Record<CommandName, string>> = {
   filters: "Active notification filters and routing",
   health: "Health assessment and operational readiness",
   preview: "Preview channel notification formatting",
+  categories: "Observed claim categories and counts",
   stats: "Notification and RPC counters with process uptime",
   pause: "Operator only: pause new scans",
   resume: "Operator only: resume polling now",
@@ -421,6 +440,7 @@ export interface Messages {
   callbackMessages: CallbackMessages;
   auditCliHint: string;
   commandDescriptions: Readonly<Record<CommandName, string>>;
+  unknownCommandMessages: UnknownCommandMessages;
   notificationMd: NotificationMarkdownTemplates;
   notificationPlain: NotificationPlainTemplates;
   notificationHtml: NotificationHtmlTemplates;
@@ -691,6 +711,13 @@ export const MIMIR_APP_BUTTON_TEXT = "Open in Mimir";
 // Dynamic values arrive already escaped; static reserved characters are
 // escaped here.
 
+const ES_UNKNOWN_COMMAND_MESSAGES: UnknownCommandMessages = {
+  withSuggestion: (typed: string, suggestion: string): string =>
+    `Comando desconocido: /${typed}. ¿Quisiste decir /${suggestion}?`,
+  noSuggestion: (typed: string): string =>
+    `Comando desconocido: /${typed}. Escribe /help para ver los comandos disponibles.`,
+};
+
 const ES_PAUSE_MESSAGES: PauseMessages = {
   paused:
     "*Sondeo en pausa*\nEl escaneo actual puede terminar, pero no se iniciará ningún ciclo nuevo\\. Los cursores no cambiaron\\.",
@@ -723,6 +750,7 @@ const ES_COMMAND_DESCRIPTIONS: Readonly<Record<CommandName, string>> = {
   filters: "Filtros activos de notificaciones y enrutamiento",
   health: "Evaluación de salud y preparación operativa",
   preview: "Previsualizar el formato de las notificaciones del canal",
+  categories: "Categorías de reclamaciones observadas y conteos",
   stats: "Contadores de notificaciones y RPC con tiempo activo",
   pause: "Solo operadores: pausar nuevos escaneos",
   resume: "Solo operadores: reanudar el sondeo ahora",
@@ -1199,6 +1227,7 @@ export const EN_MESSAGES: Messages = {
   callbackMessages: CALLBACK_MESSAGES,
   auditCliHint: AUDIT_CLI_HINT,
   commandDescriptions: COMMAND_DESCRIPTIONS,
+  unknownCommandMessages: UNKNOWN_COMMAND_MESSAGES,
   notificationMd: NOTIFICATION_MD,
   notificationPlain: NOTIFICATION_PLAIN,
   notificationHtml: NOTIFICATION_HTML,
@@ -1217,6 +1246,7 @@ export const ES_MESSAGES: Messages = {
   auditCliHint:
     "Consulta `npm run audit -- --help` para la herramienta de informe independiente.",
   commandDescriptions: ES_COMMAND_DESCRIPTIONS,
+  unknownCommandMessages: ES_UNKNOWN_COMMAND_MESSAGES,
   notificationMd: ES_NOTIFICATION_MD,
   notificationPlain: ES_NOTIFICATION_PLAIN,
   notificationHtml: ES_NOTIFICATION_HTML,

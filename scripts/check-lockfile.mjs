@@ -10,7 +10,9 @@
  *   1. Consistency (always, offline): the lockfile is `lockfileVersion` 3, its
  *      root entry matches `package.json`'s dependency ranges exactly, every
  *      package resolves to a `registry.npmjs.org` tarball with a `sha512`
- *      integrity hash, and every direct dependency is pinned at the top level.
+ *      integrity hash, every direct dependency is pinned at the top level, and
+ *      no package declares install-time lifecycle scripts (`hasInstallScript`)
+ *      unless it is on the reviewed `INSTALL_SCRIPT_ALLOWLIST`.
  *   2. Regeneration (`--reproduce`): asks npm to rewrite the lockfile from
  *      itself in a scratch directory and fails if the resolved package set
  *      changes. The repository working tree is never written to.
@@ -30,6 +32,18 @@ import { fileURLToPath } from "node:url";
 
 export const LOCKFILE_VERSION = 3;
 export const REGISTRY = "https://registry.npmjs.org/";
+/**
+ * Reviewed allowlist of packages permitted to declare `hasInstallScript: true`
+ * in `package-lock.json`.
+ *
+ * - `esbuild`: dev-only (transitive via `tsx`); postinstall verifies/places the
+ *   platform binary.
+ * - `fsevents`: dev-only optional macOS file watcher (transitive via `tsx`).
+ */
+export const INSTALL_SCRIPT_ALLOWLIST = new Set([
+  "esbuild",
+  "fsevents",
+]);
 const MAX_REPORTED = 20;
 
 const USAGE = `Usage: node scripts/check-lockfile.mjs [--reproduce] [--json] [--root=DIR]
@@ -73,15 +87,28 @@ function compareRanges(label, expected, actual, problems) {
   }
 }
 
+function packageNameFromKey(key) {
+  const marker = "node_modules/";
+  const idx = key.lastIndexOf(marker);
+  return idx === -1 ? key : key.slice(idx + marker.length);
+}
+
 /**
  * Pure consistency check. Accepts already-parsed documents so it can be unit
  * tested without touching the filesystem.
  *
  * @param {object} pkg parsed package.json
  * @param {object} lock parsed package-lock.json
+ * @param {{ installScriptAllowlist?: Iterable<string> }} [options]
  * @returns {{ok: boolean, problems: string[], stats: {packages: number, pinned: number, direct: number}}}
  */
-export function checkLockfile(pkg, lock) {
+export function checkLockfile(pkg, lock, options = {}) {
+  const allowlist =
+    options.installScriptAllowlist instanceof Set
+      ? options.installScriptAllowlist
+      : options.installScriptAllowlist
+        ? new Set(options.installScriptAllowlist)
+        : INSTALL_SCRIPT_ALLOWLIST;
   const emptyStats = { packages: 0, pinned: 0, direct: 0 };
   if (!pkg || typeof pkg !== "object" || Array.isArray(pkg)) {
     return { ok: false, problems: ["package.json is not an object"], stats: emptyStats };
@@ -173,6 +200,14 @@ export function checkLockfile(pkg, lock) {
     const integrity = entry.integrity;
     if (typeof integrity !== "string" || !/^sha512-[A-Za-z0-9+/]+={0,2}$/.test(integrity)) {
       problems.push(`${key}: missing sha512 integrity hash`);
+    }
+    if (entry.hasInstallScript === true) {
+      const pkgName = packageNameFromKey(key);
+      if (!allowlist.has(pkgName)) {
+        problems.push(
+          `${key}: declares install-time lifecycle scripts (hasInstallScript: true) and is not in INSTALL_SCRIPT_ALLOWLIST`,
+        );
+      }
     }
   }
 

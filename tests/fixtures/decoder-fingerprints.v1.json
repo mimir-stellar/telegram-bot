@@ -37,8 +37,8 @@
       "id": "generic:empty_topics",
       "kind": "generic",
       "version": "v1",
-      "fingerprint": "v1:generic:eab683c992da7300fb389e140e118405566d0b068493c42a984349ba0a1edd1b",
-      "hash": "eab683c992da7300fb389e140e118405566d0b068493c42a984349ba0a1edd1b",
+      "fingerprint": "v1:generic:dfc46e03044fc6792abd69e40d682b71994d4bbb58e16726ea185f40b9bd3c63",
+      "hash": "dfc46e03044fc6792abd69e40d682b71994d4bbb58e16726ea185f40b9bd3c63",
       "canonical": {
         "meta": {
           "at": 1788220800,
@@ -56,7 +56,7 @@
           "eventName": "unknown",
           "name": "generic",
           "topics": [],
-          "value": "map:{}"
+          "value": "void"
         }
       }
     },

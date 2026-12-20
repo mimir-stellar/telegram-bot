@@ -37,6 +37,12 @@ import { createHash } from "node:crypto";
 import { config as loadDotenv, type DotenvConfigOptions } from "dotenv";
 
 import {
+  DEFAULT_HEALTH_PORT,
+  fallbackHealthPort,
+  parseHealthPort,
+  resolveHealthPort,
+} from "./health-port.js";
+import {
   MOCK_BOT_TOKEN,
   MOCK_CHAT_ID,
   MOCK_CURSOR_FILE,
@@ -58,6 +64,9 @@ import {
   type Locale,
 } from "./i18n.js";
 import { DEFAULT_SILENT_EVENTS, KNOWN_EVENT_NAMES } from "./notifications/priority.js";
+import { DEFAULT_MAX_RESPONSE_BYTES } from "./stellar/rpc-guard.js";
+import { normalizeCategory } from "./stellar/category.js";
+import { assertRpcEndpointUrl, RpcEndpointUrlError } from "./stellar/rpc-guard.js";
 import { parseSchedule } from "./notifications/schedule.js";
 import { DEFAULT_DIGEST_MAX_PENDING } from "./notifications/digest-checkpoint.js";
 
@@ -206,14 +215,27 @@ export interface TelegramRoute {
   /** The contract source this route delivers; determines which events it carries. */
   source: "market" | "squad" | "default";
   chatId: string;
-  /**
-   * Optional Telegram forum topic (message_thread_id). Distinguishes separate
-   * topics within the same chat in operator route diagnostics.
-   */
-  topicId?: string;
   channelPreviewMode: boolean;
+  /**
+   * Optional Telegram forum topic id (`message_thread_id`). When set, every
+   * notification for this route is posted into that topic. Verified at startup
+   * by `verifyRoutes`; routes whose topic cannot be reached are disabled so
+   * the rest of the working chats are preserved.
+   */
+  topicId?: number | undefined;
   /** Previous group chat id recorded when Telegram migrated the chat to a supergroup. */
   migratedFromChatId?: string;
+  /**
+   * Telegram forum message-thread id. When set, notifications are posted into
+   * that topic instead of the channel's main thread. Absent means the main thread.
+   */
+  messageThreadId?: number;
+  /**
+   * Optional per-route notification language preference (e.g. `"en"`, `"es"`, `"es-MX"`).
+   * When omitted or unsupported, notification renderers fall back deterministically
+   * to the global config locale (or {@link DEFAULT_LOCALE}).
+   */
+  locale?: string;
 }
 
 /**
@@ -287,8 +309,6 @@ export type RouteDeliveryStatus =
 export function resolveRouteDeliveryStatus(
   routes: ReadonlyArray<TelegramRoute & { enabled?: boolean }>,
 ): RouteDeliveryStatus {
-  // Topic identifiers are carried on each route (TelegramRoute.topicId) so
-  // operator diagnostics can distinguish forum topics within one chat.
   const activeRouteCount = routes.filter((route) => route.enabled !== false).length;
   if (activeRouteCount === 0) {
     return {
@@ -299,6 +319,16 @@ export function resolveRouteDeliveryStatus(
     };
   }
   return { status: "healthy", activeRouteCount };
+}
+
+/**
+ * A canonical identity for dedup: same chat + same thread = same destination.
+ * Two routes with the same identity carrying different sources are a misconfiguration.
+ */
+export function routeIdentity(route: Pick<TelegramRoute, "chatId" | "messageThreadId">): string {
+  return route.messageThreadId !== undefined
+    ? `${route.chatId}#${route.messageThreadId}`
+    : route.chatId;
 }
 
 export interface BotConfig extends StellarConfig {
@@ -313,6 +343,16 @@ export interface BotConfig extends StellarConfig {
   /** Optional per-contract destinations; absent values use `chatId`. */
   marketChatId?: string;
   squadChatId?: string;
+  /**
+   * Optional Telegram message-thread id for market notifications (forum topics).
+   * Absent means the channel's main thread.
+   */
+  marketMessageThreadId?: number;
+  /**
+   * Optional Telegram message-thread id for squad notifications (forum topics).
+   * Absent means the channel's main thread.
+   */
+  squadMessageThreadId?: number;
   /** Optional default Telegram forum topic (`message_thread_id`) for notifications. */
   defaultForumTopicId?: number;
   /**
@@ -462,6 +502,12 @@ export interface BotConfig extends StellarConfig {
   mimirAppUrl: string | null;
   /** Optional bearer token for health endpoint authentication. Null disables auth. The server rejects Authorization headers over 4096 UTF-8 bytes before comparison. */
   healthAuthToken: string | null;
+  /** Enables the read-only Atom feed route on the health listener. */
+  atomFeedEnabled: boolean;
+  /** Maximum decoded events retained in memory for the Atom feed. */
+  atomFeedMaxEntries: number;
+  /** Optional public https URL used as the feed's self link. */
+  atomFeedSelfUrl: string | null;
   /**
    * Path to the JSON file backing the follow store. When absent the /follow,
    * /unfollow, and /follows commands reply with a "not configured" message.
@@ -518,11 +564,12 @@ const DEFAULTS = {
   deadLetterFile: "./data/dead-letter.json",
   deadLetterMax: 100,
   deadLetterMaxAttempts: 10,
+  deadLetterMaxAgeMs: 7 * 24 * 60 * 60 * 1_000,
   digestCheckpointFile: "./data/digest-checkpoint.json",
   digestMaxPending: DEFAULT_DIGEST_MAX_PENDING,
   sendJournalFile: "./data/send-journal.jsonl",
   healthHost: "127.0.0.1",
-  healthPort: 8787,
+  healthPort: DEFAULT_HEALTH_PORT,
   // 3× default poll interval — one missed cycle is fine; three is not.
   healthStaleMs: 90_000,
   // Short grace period so stalled health/metrics clients cannot hold shutdown open.
@@ -558,9 +605,7 @@ const DEFAULTS = {
  * not a default local dev value, so the loopback port still wins on a desktop.
  */
 function defaultHealthPort(): number {
-  const port = Number(process.env.PORT);
-  if (Number.isInteger(port) && port > 0) return port;
-  return DEFAULTS.healthPort;
+  return fallbackHealthPort(process.env.PORT);
 }
 
 /** Strkey for a contract: `C` + 55 base32 characters. */
@@ -1148,6 +1193,8 @@ function stellarFrom(c: ReturnType<typeof collector>): StellarConfig {
       DEFAULTS.rpcMaxResponseBytes,
       1,
     ),
+    ...(rpcEgressAllowlist !== undefined ? { rpcEgressAllowlist } : {}),
+    ...(activeProfileName() === MOCK_PROFILE_NAME ? { allowLoopbackRpc: true } : {}),
     horizonUrl: c.url("STELLAR_HORIZON_URL", namedDefaults.horizonUrl),
     networkPassphrase: c.get("STELLAR_NETWORK_PASSPHRASE") ?? namedDefaults.passphrase,
     explorerBaseUrl: c.url(
@@ -1208,6 +1255,13 @@ export function loadConfig(): BotConfig {
     }
   }
 
+  const healthPortInput = resolveHealthPort(read("HEALTH_PORT"), process.env.PORT);
+  if (healthPortInput.kind === "invalid") {
+    c.problems.push(
+      `HEALTH_PORT must be an integer between 0 and 65535; got "${healthPortInput.raw}"`,
+    );
+  }
+
   const config: BotConfig = {
     ...stellar,
     locale: locale ?? DEFAULT_LOCALE,
@@ -1217,6 +1271,8 @@ export function loadConfig(): BotConfig {
     chatIds,
     marketChatId: c.optionalChatId("TELEGRAM_MARKET_CHAT_ID", c.get("TELEGRAM_CHAT_ID") ?? ""),
     squadChatId: c.optionalChatId("TELEGRAM_SQUAD_CHAT_ID", c.get("TELEGRAM_CHAT_ID") ?? ""),
+    marketMessageThreadId: c.optionalPositiveInt("TELEGRAM_MARKET_MESSAGE_THREAD_ID"),
+    squadMessageThreadId: c.optionalPositiveInt("TELEGRAM_SQUAD_MESSAGE_THREAD_ID"),
     defaultForumTopicId: c.optionalTopicId("TELEGRAM_DEFAULT_TOPIC_ID"),
     categoryForumTopics: c.categoryForumTopics("TELEGRAM_CATEGORY_TOPICS"),
     allowedChatIds: c.allowedChatIds("ALLOWED_CHAT_IDS"),
@@ -1257,6 +1313,11 @@ export function loadConfig(): BotConfig {
       DEFAULTS.deadLetterMaxAttempts,
       1,
     ),
+    deadLetterMaxAgeMs: c.int(
+      "DEAD_LETTER_MAX_AGE_MS",
+      DEFAULTS.deadLetterMaxAgeMs,
+      1,
+    ),
     digestSchedule,
     digestCheckpointFile: path.resolve(
       process.cwd(),
@@ -1268,8 +1329,9 @@ export function loadConfig(): BotConfig {
       read("SEND_JOURNAL_FILE") ?? DEFAULTS.sendJournalFile,
     ),
     healthHost: c.host("HEALTH_HOST", DEFAULTS.healthHost),
-    // Port 0 is the explicit disable switch (min 0).
-    healthPort: c.int("HEALTH_PORT", defaultHealthPort(), 0),
+    // Port 0 is the explicit disable switch; unset falls back to PORT then 8787.
+    healthPort:
+      healthPortInput.kind === "valid" ? healthPortInput.port : defaultHealthPort(),
     healthStaleMs: c.int("HEALTH_STALE_MS", DEFAULTS.healthStaleMs, 0),
     healthShutdownGraceMs: c.int(
       "HEALTH_SHUTDOWN_GRACE_MS",
@@ -1314,6 +1376,9 @@ export function loadConfig(): BotConfig {
     telegramApiRoot: c.loopbackApiRoot("TELEGRAM_API_ROOT"),
     mimirAppUrl: c.optionalHttpsUrl("MIMIR_APP_URL"),
     healthAuthToken: c.optionalSecret("HEALTH_AUTH_TOKEN"),
+    atomFeedEnabled: c.bool("ATOM_FEED_ENABLED", DEFAULTS.atomFeedEnabled),
+    atomFeedMaxEntries: c.int("ATOM_FEED_MAX_ENTRIES", DEFAULTS.atomFeedMaxEntries, 1),
+    atomFeedSelfUrl: c.optionalHttpsUrl("ATOM_FEED_SELF_URL"),
     followFile: (() => {
       const raw = c.get("FOLLOW_FILE");
       return raw !== undefined ? path.resolve(process.cwd(), raw) : undefined;
@@ -1572,6 +1637,7 @@ export const CONFIG_KEYS: readonly ConfigKeySpec[] = [
   { key: "STELLAR_NETWORK", secret: false, hasBuiltInDefault: true },
   { key: "STELLAR_RPC_URL", secret: false, hasBuiltInDefault: true },
   { key: "STELLAR_RPC_MAX_RESPONSE_BYTES", secret: false, hasBuiltInDefault: true },
+  { key: "STELLAR_RPC_EGRESS_ALLOWLIST", secret: false },
   { key: "STELLAR_HORIZON_URL", secret: false, hasBuiltInDefault: true },
   { key: "STELLAR_NETWORK_PASSPHRASE", secret: false, hasBuiltInDefault: true },
   { key: "STELLAR_EXPLORER_BASE_URL", secret: false, hasBuiltInDefault: true },
@@ -1581,6 +1647,8 @@ export const CONFIG_KEYS: readonly ConfigKeySpec[] = [
   { key: "TELEGRAM_CHAT_ID", secret: true },
   { key: "TELEGRAM_MARKET_CHAT_ID", secret: true, derivedFrom: { key: "TELEGRAM_CHAT_ID" } },
   { key: "TELEGRAM_SQUAD_CHAT_ID", secret: true, derivedFrom: { key: "TELEGRAM_CHAT_ID" } },
+  { key: "TELEGRAM_MARKET_MESSAGE_THREAD_ID", secret: false },
+  { key: "TELEGRAM_SQUAD_MESSAGE_THREAD_ID", secret: false },
   { key: "TELEGRAM_DEFAULT_TOPIC_ID", secret: false },
   { key: "TELEGRAM_CATEGORY_TOPICS", secret: false },
   { key: "ALLOWED_CHAT_IDS", secret: true },
@@ -1606,6 +1674,7 @@ export const CONFIG_KEYS: readonly ConfigKeySpec[] = [
   { key: "DEAD_LETTER_FILE", secret: false, hasBuiltInDefault: true },
   { key: "DEAD_LETTER_MAX", secret: false, hasBuiltInDefault: true },
   { key: "DEAD_LETTER_MAX_ATTEMPTS", secret: false, hasBuiltInDefault: true },
+  { key: "DEAD_LETTER_MAX_AGE_MS", secret: false, hasBuiltInDefault: true },
   { key: "DIGEST_SCHEDULE", secret: false },
   { key: "DIGEST_CHECKPOINT_FILE", secret: false, hasBuiltInDefault: true },
   { key: "DIGEST_MAX_PENDING", secret: false, hasBuiltInDefault: true },
@@ -1614,14 +1683,11 @@ export const CONFIG_KEYS: readonly ConfigKeySpec[] = [
     key: "HEALTH_PORT",
     secret: false,
     hasBuiltInDefault: true,
-    // Matches `defaultHealthPort()`: a usable platform PORT wins, and only a
-    // non-positive or non-integer one falls through to the built-in 8787.
+    // Matches `fallbackHealthPort()`: only a strictly numeric platform PORT in
+    // 1–65535 wins, otherwise the built-in 8787 supplies the value.
     derivedFrom: {
       key: "PORT",
-      applies: (value) => {
-        const port = Number(value);
-        return Number.isInteger(port) && port > 0;
-      },
+      applies: (value) => parseHealthPort(value, 1).kind === "valid",
     },
   },
   { key: "HEALTH_STALE_MS", secret: false, hasBuiltInDefault: true },
