@@ -71,6 +71,22 @@ test("quarantineCorruptCursorFile renames the live file aside", async () => {
   assert.equal(await readFile(dest, "utf8"), "{not-json");
 });
 
+test("quarantineCorruptCursorFile preserves an existing same-millisecond quarantine", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "mimir-cursor-collision-"));
+  const cursorFile = path.join(dir, "cursor.json");
+  const at = new Date("2026-09-24T12:34:56.789Z");
+  const firstPath = cursorQuarantinePath(cursorFile, at);
+
+  await writeFile(cursorFile, "first corrupt bytes", "utf8");
+  assert.equal(await quarantineCorruptCursorFile(cursorFile, "first", at), firstPath);
+
+  await writeFile(cursorFile, "second corrupt bytes", "utf8");
+  assert.equal(await quarantineCorruptCursorFile(cursorFile, "second", at), `${firstPath}.1`);
+  assert.equal(await readFile(firstPath, "utf8"), "first corrupt bytes");
+  assert.equal(await readFile(`${firstPath}.1`, "utf8"), "second corrupt bytes");
+  await assert.rejects(() => access(cursorFile), /ENOENT/);
+});
+
 function baseConfig(cursorFile) {
   return {
     marketContractId: "CDV6JXIJCALSXQELCS6YUEWJWG5DFXQK5PJ5I7MWI6KVMQJBC5DLPKZI",

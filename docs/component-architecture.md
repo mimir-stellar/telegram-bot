@@ -214,6 +214,18 @@ Thin wrapper around Stellar SDK's `rpc.Server` with explorer URL helpers.
 - **Unauthenticated**: Public Testnet RPC requires no keys
 - **HTTP-aware**: Allows HTTP for local quickstart containers
 
+**Explorer link helpers** (`STELLAR_EXPLORER_BASE_URL` + network segment) return
+`""` instead of a link when the identifier is not well-formed:
+
+| Helper | Accepted identifier |
+| --- | --- |
+| `txExplorerUrl` | bounded alphanumeric token (callers check the 64-hex hash) |
+| `accountExplorerUrl` | `G…` or `C…` strkey (56 chars), or muxed `M…` strkey (69 chars, SEP-23) with a valid version byte and CRC16 checksum |
+| `contractExplorerUrl` | `C…` strkey (56 chars) |
+
+A malformed muxed address (wrong length, lower case, bad checksum) yields no
+link; surrounding whitespace is trimmed before validation.
+
 ## Data Flow
 
 ### Event Processing Pipeline

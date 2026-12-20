@@ -162,6 +162,48 @@ test("resolutionLatency: computes percentiles deterministically with multiple da
   assert.deepEqual(report.resolved.summary.max, { seconds: 100, ledgers: 10 });
 });
 
+test("resolutionLatency: resolved and cancelled for same claim is an explicit conflict", () => {
+  const events = [
+    mockEvent({ name: "claim_created", claimId: 7, ledger: 100, at: 1000 }),
+    mockEvent({ name: "claim_resolved", claimId: 7, ledger: 120, at: 1040 }),
+    mockEvent({ name: "claim_cancelled", claimId: 7, ledger: 130, at: 1080 }),
+  ];
+
+  const report = resolutionLatency(events);
+
+  assert.deepEqual(report.conflicts, [
+    {
+      claimId: 7,
+      resolutionLedgers: [120],
+      cancellationLedgers: [130],
+      reason: "resolved_and_cancelled",
+    },
+  ]);
+  assert.equal(report.excludedCount, 1);
+  assert.equal(report.resolved.claims.length, 0);
+  assert.equal(report.cancelled.claims.length, 0);
+});
+
+test("resolutionLatency: multiple resolutions for same claim is an explicit conflict", () => {
+  const events = [
+    mockEvent({ name: "claim_created", claimId: 8, ledger: 100, at: 1000 }),
+    mockEvent({ name: "claim_resolved", claimId: 8, ledger: 110, at: 1010 }),
+    mockEvent({ name: "claim_resolved", claimId: 8, ledger: 115, at: 1015 }),
+  ];
+
+  const report = resolutionLatency(events);
+
+  assert.deepEqual(report.conflicts, [
+    {
+      claimId: 8,
+      resolutionLedgers: [110, 115],
+      cancellationLedgers: [],
+      reason: "multiple_resolutions",
+    },
+  ]);
+  assert.equal(report.excludedCount, 1);
+  assert.equal(report.resolved.claims.length, 0);
+});
 // ── Capture Completeness & Gap Information Coverage ─────────────────────────
 
 test("resolutionLatency: carries observed ledger range and gap information in report", () => {

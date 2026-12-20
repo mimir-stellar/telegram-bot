@@ -11,8 +11,12 @@ import test from "node:test";
 
 import {
   loadAndValidateScannerArchive,
-  runReplayCli,
+  runReplayCli as runReplayCliRaw,
 } from "../dist/stellar/replay.js";
+import { withPlanDigest } from "./helpers/replay-plan.mjs";
+
+// --send requires the reviewed plan digest; supply it as an operator would.
+const runReplayCli = (opts) => runReplayCliRaw({ ...opts, argv: withPlanDigest(opts.argv, opts.deps?.config) });
 import { MARKET_CONTRACT, SQUAD_CONTRACT } from "./fixtures/events.mjs";
 import { withTempDataDir } from "./helpers/temp-data.mjs";
 

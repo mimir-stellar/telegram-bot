@@ -91,6 +91,8 @@ Soroban RPC `getEvents` pagination and cursor resumption can return overlapping 
 When `notify()` sends a formatted event to Telegram (`sendMessage`), `sendWithRetry` ([`src/poller.ts`](../src/poller.ts#L1562-L1651)) wraps each call with:
 
 - **Per-attempt timeout**: `withTimeout` aborts stalled calls after `sendTimeoutMs` (`TELEGRAM_SEND_TIMEOUT_MS`, default `10_000ms` in [`src/config.ts`](../src/config.ts#L636-L640); fallback `DEFAULT_SEND_TIMEOUT_MS = 15_000ms` in [`src/poller.ts`](../src/poller.ts#L78)).
+- **Retry budget**: Up to `DEFAULT_MAX_SEND_RETRIES = 3` retries (`4` total attempts) ([`src/poller.ts`](../src/poller.ts#L74), [`src/poller.ts`](../src/poller.ts#L1579)).
+- **Backoff & rate-limit handling**: Honors bounded Telegram HTTP 429 `Retry-After` / `parameters.retry_after` delays (`parseBoundedRetryAfterMs`, rejecting malformed or extreme values above `DEFAULT_MAX_RETRY_AFTER_MS = 60_000ms` in `createNotifier` and `MAX_RETRY_AFTER_MS = 3_600_000ms` in `poller.ts`), or falls back to exponential backoff (`1000ms` -> `2000ms` -> `4000ms`, capped at `SEND_BACKOFF_MAX_MS = 10_000ms`) ([`src/notifications/notifier.ts`](../src/notifications/notifier.ts), [`src/poller.ts`](../src/poller.ts)). `createNotifier` enforces per-route pacing via `createRoutePacer` so a flood cooldown on one `chatId` does not block unrelated routes.
 - **Retry budget**: Up to `DEFAULT_MAX_SEND_RETRIES = 3` retries (`4` total attempts) ([`src/poller.ts`](../src/poller.ts#L74), [`src/poller.ts`](../src/poller.ts#L1579)). Permanent Telegram errors classified by `classifyPermanentSendError` (`BOT_BLOCKED` for 403 bot-blocked, `CHAT_NOT_FOUND` for 400 chat-not-found, exported via `PERMANENT_SEND_ERROR_CODES`) bypass the transient retry loop immediately ([`src/notifications/notifier.ts`](../src/notifications/notifier.ts)).
 - **Backoff & rate-limit handling**: Honors Telegram HTTP 429 `Retry-After` / `parameters.retry_after` headers (capped at `MAX_RETRY_AFTER_MS = 3_600_000ms` / 1 hour) or falls back to exponential backoff (`1000ms` -> `2000ms` -> `4000ms`, capped at `SEND_BACKOFF_MAX_MS = 10_000ms`) ([`src/poller.ts`](../src/poller.ts#L75-L77), [`src/poller.ts`](../src/poller.ts#L857-L905)).
 - **Bounded global send concurrency**: `createNotifier` shares a single `SendLimiter` across all destination routes (`market`, `squad`, and default chat), capping concurrent `bot.api.sendMessage` calls at `DEFAULT_MAX_CONCURRENT_SENDS` (`4`, configurable via `NotifierOptions.maxConcurrentSends` or a shared `NotifierOptions.limiter`). On shutdown, `notify.shutdown("drain")` rejects new sends and waits for queued + in-flight sends to finish, while `notify.shutdown("cancel")` deterministically rejects queued sends with `SendLimiterClosedError` and waits for in-flight sends to settle ([`src/notifications/notifier.ts`](../src/notifications/notifier.ts)).
@@ -284,3 +286,63 @@ const report = await buildDeliveryReport({
 [`tests/delivery-report.test.mjs`](../tests/delivery-report.test.mjs) covers read-only
 guarantee, UNRESOLVED\_INTENT detection, settled-intent clean state, ORPHANED\_INDEX
 detection, mixed inconsistencies, and both-files-absent boundary.
+## Telegram Send Timeout: Unknown Outcome vs Confirmed Rejection
+
+When the HTTP call to Telegram's `sendMessage` endpoint times out, the notification may
+already have been received by Telegram — the client simply did not get the response back.
+This is an **unknown outcome**, fundamentally different from a confirmed rejection (a 4xx
+error means Telegram definitively refused the message).
+
+### Classification
+
+`isTimeoutError(err)` in `src/notifications/format.ts` (re-exported from
+`src/notifications/notifier.ts`) returns `true` for `AbortError`, `TimeoutError`,
+`ETIMEDOUT`/`ECONNRESET`/`UND_ERR_*` codes, and messages matching `/timed?\s?out/i`. All
+other errors — rate limits (429), auth failures (401), entity-parse errors (400), and
+unknown-chat errors — are **confirmed rejections**: Telegram returned a response.
+
+### Recovery signal in the send journal
+
+The send journal records three line kinds:
+
+| Kind | When written | Meaning |
+|---|---|---|
+| `intent` | Before `sendMessage` is called | Notification is about to be sent |
+| `done` | After `sendMessage` succeeds | Delivery confirmed |
+| `timeout` | When `sendMessage` times out | Outcome unknown — Telegram may have accepted it |
+
+A `timeout` line for an `id` that has no matching `done` is a **confirmed-unknown outcome**.
+`loadUnknownOutcomes()` returns exactly these pending intents — a subset of `loadPending()`
+that recovery tooling can treat differently from plain crash-recovery intents.
+
+### notifier.ts: onTimeout callback
+
+`SendExtra.onTimeout?: (err: unknown) => void` is called by `createNotifier` when
+`isTimeoutError(err)` is true before the error propagates. Callers that maintain a send
+journal can use this to call `journal.recordTimeout(id)` and flag the pending intent as a
+confirmed-unknown outcome:
+
+```typescript
+await notifier(text, source, {
+  onTimeout: (err) => {
+    void journal.recordTimeout(eventId, err instanceof Error ? err.message : String(err));
+  },
+});
+```
+
+The callback must not re-throw. It never claims exactly-once delivery and never suppresses
+the original error (the send still fails and the poller still parks the notification in the
+DLQ for later replay).
+
+### compaction behaviour
+
+`compact()` preserves `timeout` lines for unresolved intents and drops `timeout` lines for
+settled intents (those with a matching `done`), so the unknown-outcome signal survives
+compaction cycles.
+
+### Tests
+
+[`tests/send-timeout-outcome.test.mjs`](../tests/send-timeout-outcome.test.mjs) covers
+`recordTimeout`, `loadUnknownOutcomes`, compaction of timeout lines, the `onTimeout`
+callback in the notifier, non-timeout errors, callback-throws-but-error-propagates, and
+the `isTimeoutError` re-export.

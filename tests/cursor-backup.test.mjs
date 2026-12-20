@@ -158,3 +158,259 @@ test("rejects backup and restore when symbolic-link aliases resolve to the same 
     );
   });
 });
+test("restore validates backup schema and target ownership before overwriting live cursor", async () => {
+  await withTempDir(async (directory) => {
+    const cursorFile = path.join(directory, "cursor.json");
+    const backupFile = path.join(directory, "backup.json");
+    const lockFile = path.join(directory, "poller.lock");
+
+    const liveContent = `${JSON.stringify({
+      version: 1,
+      updatedAt: "2026-09-29T00:00:00.000Z",
+      network: "testnet",
+      targets: {
+        market: {
+          cursor: "live-market-cursor",
+          lastEventLedger: 100,
+          contractId: "CDV6JXIJCALSXQELCS6YUEWJWG5DFXQK5PJ5I7MWI6KVMQJBC5DLPKZI",
+        },
+      },
+    }, null, 2)}\n`;
+    await writeFile(cursorFile, liveContent);
+
+    // 1. Empty targets in backup must be rejected
+    await writeFile(backupFile, JSON.stringify({ version: 1, updatedAt: "2026-09-29T00:00:00.000Z", targets: {} }));
+    await assert.rejects(
+      restoreCursor({ cursorFile, backupFile, lockFile, force: true }),
+      /no targets/,
+    );
+    assert.equal(await readFile(cursorFile, "utf8"), liveContent);
+
+    // 2. Unrelated target key in backup must be rejected even with --force
+    await writeFile(backupFile, JSON.stringify({
+      version: 1,
+      updatedAt: "2026-09-29T00:00:00.000Z",
+      targets: { squad: { cursor: "other-cursor", lastEventLedger: 50 } },
+    }));
+    await assert.rejects(
+      restoreCursor({ cursorFile, backupFile, lockFile, force: true }),
+      /does not match live cursor targets/,
+    );
+    assert.equal(await readFile(cursorFile, "utf8"), liveContent);
+
+    // 3. Mismatched contractId ownership must be rejected
+    await writeFile(backupFile, JSON.stringify({
+      version: 1,
+      updatedAt: "2026-09-29T00:00:00.000Z",
+      targets: {
+        market: {
+          cursor: "foreign-cursor",
+          lastEventLedger: 50,
+          contractId: "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        },
+      },
+    }));
+    await assert.rejects(
+      restoreCursor({ cursorFile, backupFile, lockFile, force: true }),
+      /contractId/,
+    );
+    assert.equal(await readFile(cursorFile, "utf8"), liveContent);
+
+    // 4. Mismatched network ownership must be rejected
+    await writeFile(backupFile, JSON.stringify({
+      version: 1,
+      updatedAt: "2026-09-29T00:00:00.000Z",
+      network: "public",
+      targets: { market: { cursor: "mainnet-cursor", lastEventLedger: 50 } },
+    }));
+    await assert.rejects(
+      restoreCursor({ cursorFile, backupFile, lockFile, force: true }),
+      /network/,
+    );
+    assert.equal(await readFile(cursorFile, "utf8"), liveContent);
+
+    // 5. Matching ownership succeeds
+    await writeFile(backupFile, JSON.stringify({
+      version: 1,
+      updatedAt: "2026-09-29T00:00:00.000Z",
+      network: "testnet",
+      targets: {
+        market: {
+          cursor: "valid-backup-cursor",
+          lastEventLedger: 95,
+          contractId: "CDV6JXIJCALSXQELCS6YUEWJWG5DFXQK5PJ5I7MWI6KVMQJBC5DLPKZI",
+        },
+      },
+    }));
+    await restoreCursor({ cursorFile, backupFile, lockFile, force: true });
+    const restored = JSON.parse(await readFile(cursorFile, "utf8"));
+    assert.equal(restored.targets.market.cursor, "valid-backup-cursor");
+  });
+});
+test("restore refuses write with conflict when live cursor changed since inspection", async () => {
+  await withTempDir(async (directory) => {
+    const cursorFile = path.join(directory, "cursor.json");
+    const backupFile = path.join(directory, "backup.json");
+    const lockFile = path.join(directory, "poller.lock");
+    const liveV1 = `${JSON.stringify({
+      version: 1,
+      updatedAt: "2026-09-29T00:00:00.000Z",
+      targets: { market: { cursor: "live-v1", lastEventLedger: 10 } },
+    }, null, 2)}\n`;
+    const liveV2 = `${JSON.stringify({
+      version: 1,
+      updatedAt: "2026-09-29T00:01:00.000Z",
+      targets: { market: { cursor: "live-v2", lastEventLedger: 11 } },
+    }, null, 2)}\n`;
+    const backupRaw = `${JSON.stringify({
+      version: 1,
+      updatedAt: "2026-09-28T00:00:00.000Z",
+      targets: { market: { cursor: "backup-cursor", lastEventLedger: 5 } },
+    }, null, 2)}\n`;
+
+    await writeFile(cursorFile, liveV1);
+    await writeFile(backupFile, backupRaw);
+
+    const inspected = await inspectCursor({ cursorFile });
+    assert.equal(inspected.exists, true);
+    assert.ok(inspected.digest);
+
+    // Simulate another writer advancing the live cursor after inspection.
+    await writeFile(cursorFile, liveV2);
+
+    await assert.rejects(
+      restoreCursor({
+        cursorFile,
+        backupFile,
+        lockFile,
+        force: true,
+        expectedLiveDigest: inspected.digest,
+      }),
+      (err) => err instanceof CursorConflictError && err.target === "live",
+    );
+
+    // Live cursor must be preserved.
+    assert.equal(await readFile(cursorFile, "utf8"), liveV2);
+    assert.equal(await exists(lockFile), false);
+  });
+});
+
+test("restore refuses write with conflict when source file changed since inspection", async () => {
+  await withTempDir(async (directory) => {
+    const cursorFile = path.join(directory, "cursor.json");
+    const backupFile = path.join(directory, "backup.json");
+    const lockFile = path.join(directory, "poller.lock");
+    const liveRaw = `${JSON.stringify({
+      version: 1,
+      updatedAt: "2026-09-29T00:00:00.000Z",
+      targets: { market: { cursor: "live-cursor", lastEventLedger: 20 } },
+    }, null, 2)}\n`;
+    const backupV1 = `${JSON.stringify({
+      version: 1,
+      updatedAt: "2026-09-28T00:00:00.000Z",
+      targets: { market: { cursor: "backup-v1", lastEventLedger: 5 } },
+    }, null, 2)}\n`;
+    const backupV2 = `${JSON.stringify({
+      version: 1,
+      updatedAt: "2026-09-28T00:05:00.000Z",
+      targets: { market: { cursor: "backup-v2", lastEventLedger: 6 } },
+    }, null, 2)}\n`;
+
+    await writeFile(cursorFile, liveRaw);
+    await writeFile(backupFile, backupV1);
+
+    await assert.rejects(
+      restoreCursor({
+        cursorFile,
+        backupFile,
+        lockFile,
+        force: true,
+        onBeforeWrite: async () => {
+          await writeFile(backupFile, backupV2);
+        },
+      }),
+      (err) => err instanceof CursorConflictError && err.target === "source",
+    );
+
+    // Live cursor must remain untouched.
+    assert.equal(await readFile(cursorFile, "utf8"), liveRaw);
+  });
+});
+
+test("cursor CLI inspect and restore --if-match report conflict in JSON and preserve live cursor", async () => {
+  await withTempDir(async (directory) => {
+    const cursorFile = path.join(directory, "cursor.json");
+    const backupFile = path.join(directory, "backup.json");
+    const liveRaw = `${JSON.stringify({
+      version: 1,
+      updatedAt: "2026-09-29T00:00:00.000Z",
+      targets: { market: { cursor: "live-cursor", lastEventLedger: 20 } },
+    }, null, 2)}\n`;
+    const backupRaw = `${JSON.stringify({
+      version: 1,
+      updatedAt: "2026-09-28T00:00:00.000Z",
+      targets: { market: { cursor: "backup-cursor", lastEventLedger: 5 } },
+    }, null, 2)}\n`;
+
+    await writeFile(cursorFile, liveRaw);
+    await writeFile(backupFile, backupRaw);
+
+    const outLines = [];
+    const errLines = [];
+    const inspectRes = await runCursorCli({
+      argv: ["inspect", "--file", cursorFile, "--json"],
+      stdout: (line) => outLines.push(line),
+      stderr: (line) => errLines.push(line),
+    });
+    assert.equal(inspectRes.exitCode, 0);
+    const inspected = JSON.parse(outLines.join("\n"));
+    assert.equal(inspected.exists, true);
+    assert.equal(inspected.targets, 1);
+
+    const conflictOut = [];
+    const conflictErr = [];
+    const conflictRes = await runCursorCli({
+      argv: [
+        "restore",
+        "--file",
+        cursorFile,
+        "--from",
+        backupFile,
+        "--if-match",
+        "0".repeat(64),
+        "--force",
+        "--json",
+      ],
+      stdout: (line) => conflictOut.push(line),
+      stderr: (line) => conflictErr.push(line),
+    });
+    assert.equal(conflictRes.exitCode, 1);
+    const conflictPayload = JSON.parse(conflictOut.join("\n"));
+    assert.equal(conflictPayload.status, "conflict");
+    assert.equal(conflictPayload.target, "live");
+    assert.equal(await readFile(cursorFile, "utf8"), liveRaw);
+
+    // Matching --if-match succeeds.
+    const okOut = [];
+    const okRes = await runCursorCli({
+      argv: [
+        "restore",
+        "--file",
+        cursorFile,
+        "--from",
+        backupFile,
+        "--if-match",
+        inspected.digest,
+        "--force",
+        "--json",
+      ],
+      stdout: (line) => okOut.push(line),
+      stderr: (line) => conflictErr.push(line),
+    });
+    assert.equal(okRes.exitCode, 0);
+    const okPayload = JSON.parse(okOut.join("\n"));
+    assert.equal(okPayload.status, "restored");
+    const restored = JSON.parse(await readFile(cursorFile, "utf8"));
+    assert.equal(restored.targets.market.cursor, "backup-cursor");
+  });
+});

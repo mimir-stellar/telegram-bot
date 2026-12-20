@@ -30,7 +30,9 @@ run `npm install` to regenerate the lockfile, and commit both together — drift
 ## Development checks
 
 Run these locally before opening a PR; CI runs the secret scan, the lockfile
-checks, typecheck, build, and the full test suite on every push and pull request.
+checks, typecheck, build, the full test suite, and the offline end-to-end smoke
+test (`node scripts/e2e-smoke.mjs`) on every supported Node version (20, 22, 24)
+for every push and pull request.
 
 ```bash
 npm run scan:secrets  # fail-fast scan for secret-shaped strings (CI runs it first)
@@ -48,6 +50,9 @@ git config core.hooksPath .githooks
 ```
 
 This opt-in hook runs `scripts/pre-commit.mjs` on staged files prior to each commit.
+It rejects tracked root-level files not listed in
+`scripts/root-files-allowlist.mjs`; CI enforces the same reviewed allowlist with
+`npm run check:root-files`. Add a new root file to that list only after review.
 
 - `npm test` builds `src/` into `dist/` and then runs all suites
   (`tests/*.test.mjs`). It needs no network credentials.
@@ -187,6 +192,12 @@ rarely conflicts with another in-flight branch):
 3. If the command is advertised, add its description to `COMMAND_DESCRIPTIONS`
    (both locales) in `src/i18n.ts` and its entry to `COMMAND_DETAILS` in
    `src/commands/help-detail.ts`. `/help`, the Telegram menu and the detail pages
+   are generated from those tables, and startup validation
+   (`validateCommandCatalogue`) rejects any advertised command that lacks a live
+   registered handler (or any catalogue/menu/help mismatch) before the bot boots.
+4. Cover the handler in `tests/` like any other command; `tests/command-modules.test.mjs`
+   checks the registry invariants (unique names, menu parity, central authorization,
+   and startup consistency validation).
    are generated from those tables.
 4. `commandMenus()` in `src/commands/registry.ts` keeps `operatorOnly` modules out
    of the default Telegram menu and advertises them only in the configured

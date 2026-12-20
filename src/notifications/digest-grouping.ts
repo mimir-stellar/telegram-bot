@@ -19,6 +19,13 @@
 import { eventKey } from "../dedup.js";
 import { compareEvents, type DecodedEvent } from "../stellar/decode.js";
 import { normalizeDigestEventTimestamp } from "./schedule.js";
+import {
+  decide,
+  DEFAULT_ALWAYS_SEND_EVENTS,
+  resolveEventName,
+  isInQuietHours,
+  type QuietHoursPolicy,
+} from "./quiet-hours.js";
 
 export interface DigestGroup {
   /**
@@ -340,3 +347,298 @@ export {
   deliverMultiPageDigest,
   recoverMultiPageDigest,
 } from "./schedule.js";
+export interface PruneExpiredDigestEntriesOptions {
+  /** Reference timestamp in epoch milliseconds (e.g. digest build time). */
+  nowMs: number;
+  /**
+   * Maximum age in milliseconds for low-priority (non-critical) events.
+   * Events with `nowMs - event.at > maxAgeMs` are omitted unless critical.
+   * Must be a finite number `>= 0`.
+   */
+  maxAgeMs: number;
+  /**
+   * Event names treated as critical and retained regardless of age.
+   * Defaults to {@link DEFAULT_ALWAYS_SEND_EVENTS}.
+   */
+  criticalEvents?: Iterable<string>;
+}
+
+export interface PrunedDigestEvents {
+  /** Retained events in their original order. */
+  events: DecodedEvent[];
+  /** Explicit count of expired low-priority events omitted. */
+  omittedCount: number;
+}
+
+/**
+ * Drop expired low-priority digest entries while retaining critical events
+ * and returning an explicit count of omitted entries.
+ *
+ * An event is considered expired when `nowMs - event.at > maxAgeMs`.
+ * Events at the exact boundary (`nowMs - event.at === maxAgeMs`) are retained.
+ *
+ * Throws `RangeError` when `nowMs` is not finite or `maxAgeMs` is not a
+ * finite non-negative number.
+ */
+export function pruneExpiredDigestEntries(
+  events: readonly DecodedEvent[],
+  options: PruneExpiredDigestEntriesOptions,
+): PrunedDigestEvents {
+  const { nowMs, maxAgeMs, criticalEvents } = options;
+  if (!Number.isFinite(nowMs)) {
+    throw new RangeError("nowMs must be a finite number");
+  }
+  if (!Number.isFinite(maxAgeMs) || maxAgeMs < 0) {
+    throw new RangeError("maxAgeMs must be a finite non-negative number");
+  }
+
+  const criticalSet: ReadonlySet<string> = criticalEvents
+    ? new Set(criticalEvents)
+    : DEFAULT_ALWAYS_SEND_EVENTS;
+
+  const retained: DecodedEvent[] = [];
+  let omittedCount = 0;
+
+  for (const event of events) {
+    const ageMs = nowMs - event.at;
+    if (ageMs > maxAgeMs && !criticalSet.has(resolveEventName(event))) {
+      omittedCount += 1;
+    } else {
+      retained.push(event);
+    }
+  }
+
+  return { events: retained, omittedCount };
+}
+/** Default maximum number of deferred digest entries retained in memory. */
+export const DEFAULT_MAX_DIGEST_ENTRIES = 1000;
+
+export interface DigestDeferralOptions {
+  /** Quiet-hours policy used to decide when digests are deferred. */
+  policy?: QuietHoursPolicy;
+  /** Maximum number of deferred entries retained before excess entries are dropped. Defaults to 1000. */
+  maxEntries?: number;
+  /** Critical event names that always bypass quiet-hours deferral. Defaults to {@link DEFAULT_ALWAYS_SEND_EVENTS} when the policy does not specify one. */
+  alwaysSend?: Iterable<string>;
+}
+
+export interface DigestPartitionResult {
+  immediate: DecodedEvent[];
+  deferred: DecodedEvent[];
+}
+
+export interface DigestIngestResult {
+  immediate: DecodedEvent[];
+  deferredCount: number;
+  droppedCount: number;
+  bufferedCount: number;
+}
+
+export interface DigestFlushResult {
+  events: DecodedEvent[];
+  groups: DigestGroup[];
+  droppedCount: number;
+}
+
+function resolveEffectivePolicy(
+  policy: QuietHoursPolicy | undefined,
+  alwaysSend: Iterable<string> | undefined,
+): QuietHoursPolicy {
+  if (!policy) {
+    return { alwaysSend: alwaysSend ?? DEFAULT_ALWAYS_SEND_EVENTS };
+  }
+  const hasPolicyAlwaysSend =
+    policy.alwaysSend !== undefined ||
+    policy.alwaysSendEvents !== undefined ||
+    policy.alwaysSendEventNames !== undefined ||
+    policy.criticalEvents !== undefined;
+  if (alwaysSend !== undefined) {
+    return { ...policy, alwaysSend };
+  }
+  if (!hasPolicyAlwaysSend) {
+    return { ...policy, alwaysSend: DEFAULT_ALWAYS_SEND_EVENTS };
+  }
+  return policy;
+}
+
+/**
+ * Partition `events` into `immediate` alerts (critical events or any event
+ * outside quiet hours) and `deferred` digest candidates (non-critical events
+ * arriving during quiet hours).
+ */
+export function partitionDigestEvents(
+  events: readonly DecodedEvent[],
+  policy: QuietHoursPolicy | undefined,
+  now: Date | number | string,
+  alwaysSend?: Iterable<string>,
+): DigestPartitionResult {
+  const effectivePolicy = resolveEffectivePolicy(policy, alwaysSend);
+  const immediate: DecodedEvent[] = [];
+  const deferred: DecodedEvent[] = [];
+
+  for (const event of events) {
+    if (decide(event, effectivePolicy, now) === "defer") {
+      deferred.push(event);
+    } else {
+      immediate.push(event);
+    }
+  }
+
+  return { immediate, deferred };
+}
+
+/**
+ * Bounded quiet-hours-aware digest deferral buffer.
+ *
+ * - Critical events (`alwaysSend`) are returned immediately by {@link ingest}
+ *   even during quiet hours.
+ * - Eligible non-critical events arriving during quiet hours are accumulated up
+ *   to `maxEntries`; excess entries are dropped and counted.
+ * - {@link flushIfAllowed} returns `null` while quiet hours are active, and
+ *   drains + groups accumulated entries via {@link groupDigestEvents} once the
+ *   allowed window opens.
+ */
+export class DigestDeferralBuffer {
+  readonly maxEntries: number;
+  private readonly effectivePolicy: QuietHoursPolicy;
+  private entries: DecodedEvent[] = [];
+  private _droppedCount = 0;
+
+  constructor(options: DigestDeferralOptions = {}) {
+    const cap = options.maxEntries ?? DEFAULT_MAX_DIGEST_ENTRIES;
+    if (!Number.isInteger(cap) || cap < 0) {
+      throw new RangeError(`maxEntries must be a non-negative integer, got ${cap}`);
+    }
+    this.maxEntries = cap;
+    this.effectivePolicy = resolveEffectivePolicy(options.policy, options.alwaysSend);
+  }
+
+  get size(): number {
+    return this.entries.length;
+  }
+
+  get droppedCount(): number {
+    return this._droppedCount;
+  }
+
+  peek(): readonly DecodedEvent[] {
+    return [...this.entries];
+  }
+
+  /**
+   * Evaluate `events` at `now`: return critical/allowed events in `immediate`
+   * and buffer eligible quiet-hours events up to `maxEntries`.
+   */
+  ingest(events: readonly DecodedEvent[], now: Date | number | string): DigestIngestResult {
+    const { immediate, deferred } = partitionDigestEvents(
+      events,
+      this.effectivePolicy,
+      now,
+    );
+
+    let deferredCount = 0;
+    let droppedInBatch = 0;
+    for (const event of deferred) {
+      if (this.entries.length >= this.maxEntries) {
+        this._droppedCount++;
+        droppedInBatch++;
+      } else {
+        this.entries.push(event);
+        deferredCount++;
+      }
+    }
+
+    return {
+      immediate,
+      deferredCount,
+      droppedCount: droppedInBatch,
+      bufferedCount: this.entries.length,
+    };
+  }
+
+  /**
+   * Flush and group buffered digest entries if `now` is in an allowed window.
+   * Returns `null` while quiet hours are active so digests remain deferred.
+   */
+  flushIfAllowed(now: Date | number | string): DigestFlushResult | null {
+    if (isInQuietHours(this.effectivePolicy, now)) {
+      return null;
+    }
+    const events = this.entries;
+    const droppedCount = this._droppedCount;
+    this.entries = [];
+    this._droppedCount = 0;
+    return {
+      events,
+      groups: groupDigestEvents(events),
+      droppedCount,
+    };
+  }
+}
+
+/** Explicit UTC period boundaries of a digest export. */
+export interface DigestPeriodBounds {
+  /** Inclusive UTC start boundary in epoch milliseconds. */
+  startMs: number;
+  /** Exclusive UTC end boundary in epoch milliseconds. */
+  endMs: number;
+  /** ISO-8601 UTC timestamp for `startMs`. */
+  startIso: string;
+  /** ISO-8601 UTC timestamp for `endMs`. */
+  endIso: string;
+}
+
+export interface DigestExport {
+  /** Explicit UTC period boundaries `[startMs, endMs)` (start-inclusive, end-exclusive). */
+  period: DigestPeriodBounds;
+  /** Grouped events within the period, preserving First-Seen insertion order. */
+  groups: DigestGroup[];
+  /** Total number of events included in this export. */
+  eventCount: number;
+}
+
+/**
+ * Build a digest export for events falling within the explicit UTC period
+ * `[period.startMs, period.endMs)` (start-inclusive, end-exclusive).
+ *
+ * Throws `RangeError` when `startMs` or `endMs` is not finite or when
+ * `startMs >= endMs`.
+ */
+export function exportDigest(
+  events: readonly DecodedEvent[],
+  period: { startMs: number; endMs: number },
+): DigestExport {
+  const { startMs, endMs } = period;
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) {
+    throw new RangeError("Digest period boundaries must be finite numbers");
+  }
+  if (Math.abs(startMs) > 8.64e15 || Math.abs(endMs) > 8.64e15) {
+    throw new RangeError("Digest period boundaries are out of range");
+  }
+  if (startMs >= endMs) {
+    throw new RangeError(
+      `Digest period startMs (${startMs}) must be strictly less than endMs (${endMs})`,
+    );
+  }
+
+  const inPeriod = events.filter((e) => {
+    if (!Number.isFinite(e.at) || e.at < 0) {
+      throw new RangeError(`Invalid event timestamp: ${e.at}`);
+    }
+    // DecodedEvent.at is Unix seconds; period boundaries are epoch milliseconds.
+    const eventMs = e.at * 1000;
+    return eventMs >= startMs && eventMs < endMs;
+  });
+  const groups = groupDigestEvents(inPeriod);
+
+  return {
+    period: {
+      startMs,
+      endMs,
+      startIso: new Date(startMs).toISOString(),
+      endIso: new Date(endMs).toISOString(),
+    },
+    groups,
+    eventCount: inPeriod.length,
+  };
+}

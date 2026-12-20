@@ -14,7 +14,11 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-import { runReplayCli } from "../dist/stellar/replay.js";
+import { runReplayCli as runReplayCliRaw } from "../dist/stellar/replay.js";
+import { withPlanDigest } from "./helpers/replay-plan.mjs";
+
+// --send requires the reviewed plan digest; supply it as an operator would.
+const runReplayCli = (opts) => runReplayCliRaw({ ...opts, argv: withPlanDigest(opts.argv, opts.deps?.config) });
 import {
   MARKET_CONTRACT,
   SQUAD_CONTRACT,

@@ -62,7 +62,7 @@ test("resolution-latency: identical claimId across contracts stays separate", ()
     { ...base, contractId: "C_B", ledger: 300, at: 1_700_000_120, payload: { name: "claim_resolved", claimId: 42, winnerSide: 1, summary: "s", confidence: 1, evidenceHash: "00" } } as any,
   ]);
   assert.strictEqual(r.resolved.claims.length, 2);
-  assert.deepStrictEqual(r.resolved.claims.map((c) => c.duration.seconds).sort(), [60, 120]);
+  assert.deepStrictEqual(r.resolved.claims.map((c) => c.duration.seconds).sort((a, b) => a - b), [60, 120]);
 });
 
 test("resolution-latency: same contract, different network identity stays separate", () => {

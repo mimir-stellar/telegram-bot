@@ -40,6 +40,7 @@ import path from "node:path";
 
 import { networkLabel, type BotConfig } from "./config.js";
 import type { PollerStatus } from "./poller.js";
+import { redactInlineUrls, redactText, stripTerminalEscapes } from "./redact.js";
 import { redactError } from "./redact.js";
 
 /** Placeholder substituted for every redacted span. */
@@ -737,19 +738,15 @@ function defaultState(): LoggerState {
 let state = defaultState();
 
 function redactLogText(text: string): string {
-  let out = text;
-  const secrets = [...state.secrets, ...registeredSecrets()]
-    .filter((secret) => secret.length > 0)
-    .sort((a, b) => b.length - a.length);
-  for (const secret of secrets) {
-    if (out.includes(secret)) out = out.split(secret).join(LOG_REDACTED);
-  }
-  out = redactInlineUrls(out, {
-    secrets,
-    placeholder: LOG_REDACTED,
-    includeRegisteredSecrets: false,
+  const out = redactText(text, {
+    secrets: state.secrets,
+    maxLen: Number.MAX_SAFE_INTEGER,
   });
-  return stripTerminalEscapes(out.replace(TELEGRAM_TOKEN_SHAPE, LOG_REDACTED));
+  return stripTerminalEscapes(
+    out
+      .replace(TELEGRAM_TOKEN_SHAPE, LOG_REDACTED)
+      .replace(STELLAR_SECRET_SEED_SHAPE, LOG_REDACTED),
+  );
 }
 
 function boundField(text: string): string {
@@ -840,6 +837,15 @@ export const Logger = {
   },
   reset(): void {
     state = defaultState();
+  },
+  runWithConfig<T>(options: Partial<LoggerState>, fn: () => T): T {
+    const previous = { ...state, secrets: [...state.secrets] };
+    state = { ...state, ...options };
+    try {
+      return fn();
+    } finally {
+      state = previous;
+    }
   },
   flush(): Promise<void> {
     return state.jsonlWriter ? state.jsonlWriter.flush() : Promise.resolve();

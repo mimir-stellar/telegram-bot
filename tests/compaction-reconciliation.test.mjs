@@ -139,7 +139,9 @@ test("a record lost from a retained ledger shows as a count/latency mismatch", (
   assert.deepEqual(report.rangeLoss.lost, []);
   const metrics = report.mismatches.map((m) => `${m.reducer}:${m.key}:${m.metric}`);
   assert.ok(metrics.includes("volume:total:processedEvents"));
-  assert.ok(metrics.includes("latency:claim:1:seconds"));
+  // Two resolutions for claim 1 are a conflict (#1123), so before excludes it
+  // and after resolves it: the loss shows as a per-claim outcome change.
+  assert.ok(metrics.includes("latency:claim:1:outcome"));
 });
 
 test("both classes are reported side by side when they co-occur", () => {

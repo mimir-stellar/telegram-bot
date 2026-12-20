@@ -36,6 +36,9 @@ jobs:
       - name: Scan tracked files for secret-shaped strings
         run: npm run scan:secrets
 
+      - name: Check tracked root-level files
+        run: npm run check:root-files
+
   build:
     needs: scan-secrets
     runs-on: ubuntu-latest
@@ -74,5 +77,4 @@ jobs:
         run: npm test
 
       - name: End-to-end smoke test
-        if: matrix.node-version == 22
         run: node scripts/e2e-smoke.mjs

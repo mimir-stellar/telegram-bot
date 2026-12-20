@@ -15,9 +15,11 @@ import test, { mock } from "node:test";
 
 import {
   createDeadLetterQueue,
+  DEAD_LETTER_MAX_ACK_IDS,
   DeadLetterDuplicateIdError,
   findDuplicateEntryIds,
   makeEntryId,
+  summarizeDeadLetterAge,
 } from "../dist/deadLetter.js";
 
 const BOT_TOKEN = "1234567890:" + "AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw";
@@ -475,6 +477,220 @@ test("makeEntryId is stable for identical payloads and differs on content", () =
   assert.notEqual(a, d);
 });
 
+test("flush rejects replay of an entry from another network and leaves it unchanged", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "mimir-dlq-net-"));
+  const filePath = path.join(directory, "dead-letter.json");
+  try {
+    const testnetQueue = createDeadLetterQueue({
+      filePath,
+      maxEntries: 10,
+      maxAttempts: 5,
+      networkPassphrase: "Test SDF Network ; September 2015",
+      now: () => 1_700_000_000_000,
+    });
+    await testnetQueue.load();
+    await testnetQueue.enqueue({
+      source: "market",
+      ledger: 42,
+      eventName: "claim_created",
+      text: "testnet notification",
+      error: new Error("Telegram 429"),
+    });
+
+    // Switch active configuration to mainnet and also add a legacy entry without networkPassphrase
+    // plus a mainnet entry to verify budget & compatibility.
+    const rawOnDisk = JSON.parse(await readFile(filePath, "utf8"));
+    rawOnDisk.entries.push({
+      id: "market:43:claim_created:11111111",
+      enqueuedAt: "2026-10-18T10:00:00.000Z",
+      source: "market",
+      ledger: 43,
+      eventName: "claim_created",
+      text: "legacy entry",
+      attempts: 1,
+      lastError: "Telegram 429",
+    });
+    await writeFile(filePath, JSON.stringify(rawOnDisk, null, 2), "utf8");
+
+    const mainnetQueue = createDeadLetterQueue({
+      filePath,
+      maxEntries: 10,
+      maxAttempts: 5,
+      networkPassphrase: "Public Global Stellar Network ; September 2015",
+      now: () => 1_700_000_005_000,
+    });
+    await mainnetQueue.load();
+    await mainnetQueue.enqueue({
+      source: "market",
+      ledger: 44,
+      eventName: "claim_created",
+      text: "mainnet notification",
+      error: new Error("Telegram 503"),
+    });
+
+    const sentLedgers = [];
+    const result = await mainnetQueue.flush(async (_text, entry) => {
+      sentLedgers.push(entry.ledger);
+    }, 2);
+
+    // Legacy (43) and matching mainnet (44) replayed; testnet (42) rejected and left untouched.
+    assert.deepEqual(sentLedgers, [43, 44]);
+    assert.equal(result.sent, 2);
+    assert.equal(result.remaining, 1);
+    assert.equal(result.rejectedNetworkMismatch, 1);
+
+    const persisted = JSON.parse(await readFile(filePath, "utf8"));
+    assert.equal(persisted.entries.length, 1);
+    assert.deepEqual(persisted.entries[0], {
+      id: rawOnDisk.entries[0].id,
+      enqueuedAt: rawOnDisk.entries[0].enqueuedAt,
+      source: "market",
+      ledger: 42,
+      eventName: "claim_created",
+      text: "testnet notification",
+      attempts: 1,
+      lastError: "Telegram 429",
+      networkPassphrase: "Test SDF Network ; September 2015",
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+test("legacy entries missing or invalid enqueuedAt load as null and summarizeDeadLetterAge uses oldest failure", async () => {
+  await withQueue(async ({ queue, filePath }) => {
+    await writeFile(
+      filePath,
+      JSON.stringify({
+        version: 1,
+        updatedAt: "2026-10-18T12:00:00.000Z",
+        entries: [
+          {
+            id: "market:10:claim_created:00000001",
+            source: "market",
+            ledger: 10,
+            eventName: "claim_created",
+            text: "legacy missing timestamp",
+            attempts: 1,
+            lastError: "429",
+          },
+          {
+            id: "market:11:claim_created:00000002",
+            enqueuedAt: "2026-10-18T10:00:00.000Z",
+            source: "market",
+            ledger: 11,
+            eventName: "claim_created",
+            text: "newer failure",
+            attempts: 1,
+            lastError: "429",
+          },
+          {
+            id: "market:12:claim_created:00000003",
+            enqueuedAt: "2026-10-18T08:00:00.000Z",
+            source: "market",
+            ledger: 12,
+            eventName: "claim_created",
+            text: "oldest failure",
+            attempts: 2,
+            lastError: "429",
+          },
+          {
+            id: "market:13:claim_created:00000004",
+            enqueuedAt: "not-a-timestamp",
+            source: "market",
+            ledger: 13,
+            eventName: "claim_created",
+            text: "legacy invalid timestamp",
+            attempts: 1,
+            lastError: "429",
+          },
+        ],
+      }),
+      "utf8",
+    );
+
+    await queue.load();
+    const loaded = queue.snapshot();
+    assert.equal(loaded.length, 3); // maxEntries is 3; drops index 0 (ledger 10)
+    assert.equal(loaded[0].enqueuedAt, "2026-10-18T10:00:00.000Z");
+    assert.equal(loaded[1].enqueuedAt, "2026-10-18T08:00:00.000Z");
+    assert.equal(loaded[2].enqueuedAt, null);
+
+    const nowMs = Date.parse("2026-10-18T11:30:00.000Z");
+    const summary = summarizeDeadLetterAge(loaded, nowMs);
+    assert.equal(summary.oldestEnqueuedAt, "2026-10-18T08:00:00.000Z");
+    assert.equal(summary.ageMs, 3.5 * 3_600_000);
+    assert.equal(summary.missingTimestamps, 1);
+
+    const onlyMissing = summarizeDeadLetterAge([{ enqueuedAt: null }], nowMs);
+    assert.equal(onlyMissing.oldestEnqueuedAt, null);
+    assert.equal(onlyMissing.ageMs, null);
+    assert.equal(onlyMissing.missingTimestamps, 1);
+  });
+});
+// ── Bulk acknowledge ──────────────────────────────────────────────────────────
+
+test("acknowledge removes matched entries atomically and preserves unmatched entries", async () => {
+  await withQueue(
+    async ({ queue, filePath }) => {
+      const e1 = await queue.enqueue(parked(1, "one", "err-1"));
+      const e2 = await queue.enqueue(parked(2, "two", "err-2"));
+      const e3 = await queue.enqueue(parked(3, "three", "err-3"));
+
+      const result = await queue.acknowledge([e1.id, "market:999:missing:00000000", e3.id, e1.id]);
+
+      assert.deepEqual(result.acknowledgedIds, [e1.id, e3.id]);
+      assert.deepEqual(result.unmatchedIds, ["market:999:missing:00000000"]);
+      assert.equal(result.remaining, 1);
+      assert.equal(queue.stats().depth, 1);
+
+      // Unmatched queued entry is preserved untouched (same attempts, lastError, text).
+      const remaining = queue.snapshot();
+      assert.equal(remaining.length, 1);
+      assert.deepEqual(remaining[0], e2);
+
+      // Atomic write-then-rename leaves no .tmp file and persists only the remaining entry.
+      await assert.rejects(() => stat(`${filePath}.tmp`));
+      const persisted = JSON.parse(await readFile(filePath, "utf8"));
+      assert.equal(persisted.version, 1);
+      assert.deepEqual(persisted.entries.map((e) => e.id), [e2.id]);
+    },
+    { maxEntries: 5 },
+  );
+});
+
+test("acknowledge with only unmatched ids leaves the queue and file untouched", async () => {
+  await withQueue(async ({ queue, filePath }) => {
+    const e1 = await queue.enqueue(parked(1, "one"));
+    const beforeRaw = await readFile(filePath, "utf8");
+
+    const result = await queue.acknowledge(["market:999:missing:00000000"]);
+    assert.deepEqual(result.acknowledgedIds, []);
+    assert.deepEqual(result.unmatchedIds, ["market:999:missing:00000000"]);
+    assert.equal(result.remaining, 1);
+    assert.equal(queue.snapshot()[0].id, e1.id);
+    assert.equal(await readFile(filePath, "utf8"), beforeRaw);
+  });
+});
+
+test("acknowledge rejects empty, blank, or oversized id lists without mutating state", async () => {
+  await withQueue(async ({ queue, filePath }) => {
+    const e1 = await queue.enqueue(parked(1, "one"));
+    const beforeRaw = await readFile(filePath, "utf8");
+
+    await assert.rejects(() => queue.acknowledge([]), RangeError);
+    await assert.rejects(() => queue.acknowledge(["   "]), RangeError);
+
+    const tooMany = Array.from(
+      { length: DEAD_LETTER_MAX_ACK_IDS + 1 },
+      (_, i) => `market:${i}:claim_cancelled:00000000`,
+    );
+    await assert.rejects(() => queue.acknowledge(tooMany), RangeError);
+
+    assert.equal(queue.stats().depth, 1);
+    assert.equal(queue.snapshot()[0].id, e1.id);
+    assert.equal(await readFile(filePath, "utf8"), beforeRaw);
+  });
+});
 // ── Duplicate ID validation ───────────────────────────────────────────────────
 
 test("findDuplicateEntryIds returns unique conflicting IDs in first-seen order", () => {
@@ -604,6 +820,100 @@ test("load with strict: true throws DeadLetterDuplicateIdError before maxEntries
     );
 
     assert.equal(await readFile(filePath, "utf8"), raw, "source file must remain untouched");
+  } finally {
+    await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+// ── Age-based retention & expiry counters ─────────────────────────────────────
+
+test("expired entries are evicted on load and flush while newly failed entries are preserved", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "mimir-dlq-age-"));
+  const filePath = path.join(directory, "dead-letter.json");
+  let clock = 1_700_000_000_000;
+  const maxAgeMs = 60_000;
+
+  try {
+    const first = createDeadLetterQueue({
+      filePath,
+      maxEntries: 2,
+      maxAttempts: 3,
+      maxAgeMs,
+      now: () => clock,
+    });
+    await first.load();
+    await first.enqueue(parked(1, "msg-1"));
+    clock += 30_000;
+    await first.enqueue(parked(2, "msg-2"));
+    assert.equal(first.stats().depth, 2);
+    assert.equal(first.stats().expired, 0);
+
+    // Advance so ledger 1 (70s old) is expired, while ledger 2 (40s old) is still valid.
+    clock += 40_000;
+    // Enqueueing ledger 3 should evict expired ledger 1 first instead of dropping valid ledger 2.
+    await first.enqueue(parked(3, "msg-3"));
+    assert.equal(first.stats().expired, 1);
+    assert.equal(first.stats().dropped, 0);
+    assert.equal(first.stats().depth, 2);
+    assert.deepEqual(
+      first.snapshot().map((e) => e.ledger),
+      [2, 3],
+    );
+
+    // Advance so ledger 2 (70s old) expires, while ledger 3 (30s old) remains.
+    clock += 30_000;
+    const flushed = [];
+    const res = await first.flush(async (_text, entry) => {
+      flushed.push(entry.ledger);
+    }, 10);
+    assert.deepEqual(flushed, [3]);
+    assert.equal(res.sent, 1);
+    assert.equal(res.remaining, 0);
+    assert.equal(first.stats().expired, 2);
+
+    // Reloading a file with an expired entry evicts it on load and counts it.
+    await writeFile(
+      filePath,
+      JSON.stringify({
+        version: 1,
+        updatedAt: new Date(clock).toISOString(),
+        entries: [
+          {
+            id: makeEntryId("market", 10, "claim_cancelled", "old"),
+            enqueuedAt: new Date(clock - maxAgeMs - 1).toISOString(),
+            source: "market",
+            ledger: 10,
+            eventName: "claim_cancelled",
+            text: "old",
+            attempts: 1,
+            lastError: "err",
+          },
+          {
+            id: makeEntryId("market", 11, "claim_cancelled", "exact-boundary"),
+            enqueuedAt: new Date(clock - maxAgeMs).toISOString(),
+            source: "market",
+            ledger: 11,
+            eventName: "claim_cancelled",
+            text: "exact-boundary",
+            attempts: 1,
+            lastError: "err",
+          },
+        ],
+      }),
+    );
+
+    const reloaded = createDeadLetterQueue({
+      filePath,
+      maxEntries: 5,
+      maxAttempts: 3,
+      maxAgeMs,
+      now: () => clock,
+    });
+    await reloaded.load();
+    assert.equal(reloaded.stats().expired, 1);
+    assert.deepEqual(
+      reloaded.snapshot().map((e) => e.ledger),
+      [11],
+    );
   } finally {
     await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }

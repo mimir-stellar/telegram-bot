@@ -37,10 +37,14 @@ import { peekEventName } from "./peek.js";
 import {
   DEPTH_LIMIT_REASON,
   MAX_DECODED_COLLECTION_DEPTH,
+  findDuplicateMapKey,
   scValCollectionDepth,
 } from "./generic-decode.js";
+import { getGenericDecoderCapabilityReport } from "./generic-decode.js";
+import type { EventQuarantine } from "./quarantine.js";
 
-export { peekEventName };
+export { peekEventName, getGenericDecoderCapabilityReport, DEPTH_LIMIT_REASON, MAX_DECODED_COLLECTION_DEPTH, scValCollectionDepth };
+export { adaptArchivedTypedEvent } from "./archive.js";
 
 /** Which of the two Mimir contracts an event came from. */
 export type ContractSource = "market" | "squad";
@@ -56,6 +60,12 @@ export interface DecodeOptions {
    * the event name and metadata for metrics and filtering.
    */
   shouldDecode?: (name: string) => boolean;
+  /**
+   * Optional quarantine instance to preserve undecodable event envelopes.
+   * When provided and an event cannot be decoded (malformed XDR or unknown
+   * payload), the raw envelope and source identity are preserved to the quarantine.
+   */
+  quarantine?: EventQuarantine;
   /**
    * Maximum nested vec/map collection depth, in `event.value` or any topic.
    * Defaults to {@link MAX_DECODED_COLLECTION_DEPTH}. Deeper events become
@@ -1251,25 +1261,6 @@ export function listSupportedEventSchemas(
 }
 
 /**
- * Generate a generic decoder capability report.
- */
-export function getGenericDecoderCapabilityReport(contractId?: string): DecoderCapabilityReport {
-  return {
-    source: "generic",
-    ...(contractId ? { contractId } : {}),
-    version: "generic",
-    normalizedVersion: "generic",
-    supported: true,
-    decoderKind: "generic",
-    supportedVersions: ["generic"],
-    eventSchemas: listSupportedEventSchemas("generic"),
-    events: ["*"],
-    adminEvents: [],
-    wildcardSupport: true,
-  };
-}
-
-/**
  * Generate a decoder capability report for a single contract source and version.
  */
 export function getDecoderCapabilityReport(
@@ -1517,6 +1508,35 @@ export function decodeEvent(
       // Without a name no decoder can be chosen; say why instead of "no decoder".
       recordDecodeOutcome(source, eventName, "malformed");
       return handleUndecodable("topic[0] is not an event name string", eventName);
+    }
+
+    // Validate topic count before accessing variant positions or parsing payload.
+    if (event.topic.length > MAX_EVENT_TOPICS) {
+      recordDecodeOutcome(source, eventName, "malformed");
+      return {
+        ...meta,
+        payload: {
+          name: "unknown",
+          eventName,
+          reason: `${eventName}: topic count ${event.topic.length} exceeds maximum of ${MAX_EVENT_TOPICS}`,
+        },
+      };
+    }
+
+    const schemas = source === "market" ? MARKET_TOPIC_SCHEMAS : SQUAD_TOPIC_SCHEMAS;
+    const schema = Object.prototype.hasOwnProperty.call(schemas, eventName)
+      ? schemas[eventName]
+      : undefined;
+    if (schema && event.topic.length !== schema.expectedCount) {
+      recordDecodeOutcome(source, eventName, "malformed");
+      return {
+        ...meta,
+        payload: {
+          name: "unknown",
+          eventName,
+          reason: `${eventName}: invalid topic[] count (expected ${schema.expectedCount}, got ${event.topic.length})`,
+        },
+      };
     }
 
     const rawTopics = Array.isArray(event.topic) ? event.topic : [];

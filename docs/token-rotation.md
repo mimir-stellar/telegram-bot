@@ -243,6 +243,7 @@ npm run scan:secrets
 * Checks against predefined signatures, including:
   * `telegram-bot-token`: BotFather format `\b\d{9,10}:[A-Za-z0-9_-]{35,}\b`
   * `generic-assignment`: Variable assignments matching `BOT_TOKEN = "..."` or similar
+  * `dotenv-unquoted-credential`: dotenv-style lines such as `HEALTH_AUTH_TOKEN=...` without quotes (empty values and documented placeholders like `<your-token>` or `your-token-here` are ignored)
   * Other secret signatures (Stellar secret seeds, private key blocks, bearer tokens).
 * **Clean Scan Output:**
   ```text

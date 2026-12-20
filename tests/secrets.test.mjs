@@ -83,6 +83,37 @@ test("generic-assignment matches trigger-named assignments", () => {
   }
 });
 
+test("dotenv-unquoted-credential matches unquoted dotenv-style assignments", () => {
+  const value = ["abc", "123", "XYZ987"].join("");
+  for (const line of [
+    `HEALTH_AUTH_TOKEN=${value}`,
+    `export API_KEY=${value}`,
+    `DB_PASSWORD=${value}`,
+  ]) {
+    const findings = scanText(".env.example", line);
+    assert.equal(findings.length, 1, line);
+    assert.equal(findings[0].pattern, "dotenv-unquoted-credential");
+  }
+});
+
+test("dotenv-unquoted-credential ignores empty and placeholder values", () => {
+  const value = ["abc", "123", "XYZ987"].join("");
+  for (const line of [
+    "BOT_TOKEN=",
+    "HEALTH_AUTH_TOKEN=<your-token>",
+    "HEALTH_AUTH_TOKEN=your-token-here",
+    "HEALTH_AUTH_TOKEN=${HEALTH_AUTH_TOKEN}",
+    "HEALTH_AUTH_TOKEN=changeme",
+    "STELLAR_NETWORK_PASSPHRASE=Test SDF Network ; September 2015",
+  ]) {
+    assert.deepEqual(scanText(".env.example", line), [], line);
+  }
+  // Quoted assignments stay on the existing generic-assignment pattern.
+  const quoted = scanText(".env.example", `HEALTH_AUTH_TOKEN="${value}"`);
+  assert.equal(quoted.length, 1);
+  assert.equal(quoted[0].pattern, "generic-assignment");
+});
+
 test("token-named variable holding non-secret data is NOT flagged", () => {
   // The value contains trigger words, not the assignment name; and short
   // values stay under the 12-char quoted-literal boundary.
@@ -117,7 +148,8 @@ test("git-ignored real-token files are out of scope", () => {
   // .env is ignored by git (see .gitignore), so scanRepo never reads it — a
   // real local token cannot turn every CI/local run red.
   assert.equal(isScannable(".env"), false);
-  assert.equal(isScannable(".env.local"), false);
+  // A force-tracked `.env.*` is still scanned; git ignores it otherwise.
+  assert.equal(isScannable(".env.local"), true);
   assert.equal(isScannable("data/cursor.json"), false); // hermetic-data: allow (verifies scanner ignore)
   assert.equal(isScannable("data\\cursor.json"), false);
   assert.equal(isScannable("node_modules/x/index.js"), false);

@@ -22,7 +22,7 @@ test("dist/exitCodes.js exports EXIT_* constants", () => {
   );
 });
 
-test("every EXIT_* export is an integer in 0-125", () => {
+test("every EXIT_* export is an integer in an allowed application or POSIX range", () => {
   for (const [name, value] of exitEntries) {
     assert.equal(
       typeof value,
@@ -34,8 +34,8 @@ test("every EXIT_* export is an integer in 0-125", () => {
       `${name} must be an integer, got ${value}`,
     );
     assert.ok(
-      value >= 0 && value <= 125,
-      `${name} must be in range 0-125, got ${value}`,
+      (value >= 0 && value <= 125) || value === 130 || value === 143,
+      `${name} must be in range 0-125 or a documented POSIX signal status, got ${value}`,
     );
   }
 });
@@ -64,4 +64,18 @@ test("every EXIT_* constant name is documented in src/exitCodes.ts comment block
       `${name} is not documented in src/exitCodes.ts comment block`,
     );
   }
+});
+
+test("forced second-signal statuses match POSIX SIGINT and SIGTERM conventions", () => {
+  assert.equal(exitCodes.EXIT_SIGINT_FORCED, 128 + 2);
+  assert.equal(exitCodes.EXIT_SIGTERM_FORCED, 128 + 15);
+  assert.equal(exitCodes.forcedSignalExitCode("SIGINT"), 130);
+  assert.equal(exitCodes.forcedSignalExitCode("SIGTERM"), 143);
+});
+
+test("unsupported forced-shutdown signals are rejected", () => {
+  assert.throws(
+    () => exitCodes.forcedSignalExitCode("SIGHUP"),
+    /Unsupported forced-shutdown signal/,
+  );
 });

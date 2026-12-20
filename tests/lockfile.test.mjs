@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import {
+  INSTALL_SCRIPT_ALLOWLIST,
   LOCKFILE_VERSION,
   REGISTRY,
   checkLockfile,
@@ -188,6 +189,56 @@ test("boundary: non-object inputs are rejected without throwing", () => {
   assert.equal(checkLockfile(realPkg, null).ok, false);
   assert.equal(checkLockfile([], realLock).ok, false);
   assert.equal(checkLockfile(realPkg, []).ok, false);
+});
+
+test("packages with hasInstallScript are rejected unless on the reviewed allowlist", () => {
+  const { pkg, lock } = sample();
+  lock.packages["node_modules/left"].hasInstallScript = true;
+  const result = checkLockfile(pkg, lock);
+  assert.equal(result.ok, false);
+  assert.match(
+    result.problems.join("\n"),
+    /node_modules\/left: declares install-time lifecycle scripts \(hasInstallScript: true\)/,
+  );
+});
+
+test("nested and scoped packages with hasInstallScript are rejected unless allowlisted", () => {
+  const { pkg, lock } = sample();
+  lock.packages["node_modules/left/node_modules/@evil/hook"] = {
+    version: "1.0.0",
+    resolved: `${REGISTRY}@evil/hook/-/hook-1.0.0.tgz`,
+    integrity: `sha512-${"C".repeat(86)}`,
+    hasInstallScript: true,
+  };
+  const rejected = checkLockfile(pkg, lock);
+  assert.equal(rejected.ok, false);
+  assert.match(
+    rejected.problems.join("\n"),
+    /node_modules\/left\/node_modules\/@evil\/hook: declares install-time lifecycle scripts/,
+  );
+
+  const allowed = checkLockfile(pkg, lock, { installScriptAllowlist: ["@evil/hook"] });
+  assert.equal(allowed.ok, true, allowed.problems.join("\n"));
+});
+
+test("allowlisted packages with hasInstallScript are accepted", () => {
+  const { pkg, lock } = sample();
+  lock.packages["node_modules/esbuild"] = {
+    version: "0.28.2",
+    resolved: `${REGISTRY}esbuild/-/esbuild-0.28.2.tgz`,
+    integrity: `sha512-${"D".repeat(86)}`,
+    hasInstallScript: true,
+  };
+  assert.equal(INSTALL_SCRIPT_ALLOWLIST.has("esbuild"), true);
+  const result = checkLockfile(pkg, lock);
+  assert.equal(result.ok, true, result.problems.join("\n"));
+});
+
+test("boundary: hasInstallScript: false is not treated as an install script", () => {
+  const { pkg, lock } = sample();
+  lock.packages["node_modules/left"].hasInstallScript = false;
+  const result = checkLockfile(pkg, lock);
+  assert.equal(result.ok, true, result.problems.join("\n"));
 });
 
 test("fingerprint is order-independent and stable for identical input", () => {

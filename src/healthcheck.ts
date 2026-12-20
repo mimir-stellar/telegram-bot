@@ -2,8 +2,8 @@
  * Container healthcheck script.
  * 
  * Designed to be run periodically by a container supervisor (like Docker HEALTHCHECK or K8s liveness/readiness probes).
- * It reads the same HEALTH_HOST and HEALTH_PORT environment variables used by the main process
- * and issues an HTTP GET to /health.
+ * It reads the same HEALTH_HOST / HEALTH_PORT (falling back to PORT, then 8787)
+ * used by the main process and issues an HTTP GET to /health.
  * 
  * Exits 0 if the health endpoint returns HTTP 200.
  * Exits 1 otherwise.
@@ -16,6 +16,12 @@
 
 import http from "node:http";
 import { readFileSync } from "node:fs";
+
+import { resolveHealthPort } from "./health-port.js";
+
+// Maximum number of bytes read from the health response body before truncating.
+// Prevents unbounded memory growth if a server returns an unexpectedly large body.
+export const MAX_RESPONSE_BODY_BYTES = 64 * 1024;
 
 function formatReportValue(value: unknown): string {
   if (value === null || value === undefined) return String(value);
@@ -60,12 +66,26 @@ function main() {
   }
 
   const host = process.env.HEALTH_HOST || "127.0.0.1";
-  const portRaw = process.env.HEALTH_PORT;
-  const port = portRaw !== undefined ? parseInt(portRaw, 10) : 8787;
+  const portInput = resolveHealthPort(process.env.HEALTH_PORT, process.env.PORT);
+  if (portInput.kind === "invalid") {
+    console.error(
+      `[healthcheck] Invalid HEALTH_PORT: must be an integer between 0 and 65535; got "${portInput.raw}"`,
+    );
+    process.exit(1);
+  }
+  const port = portInput.port;
 
-  if (Number.isNaN(port) || port === 0) {
-    console.log("[healthcheck] Disabled (HEALTH_PORT=0 or invalid)");
+  if (port === 0) {
+    console.log("[healthcheck] Disabled (HEALTH_PORT=0)");
     process.exit(0);
+  }
+
+  const headers: Record<string, string> = {
+    Connection: "close",
+  };
+  const authToken = process.env.HEALTH_AUTH_TOKEN;
+  if (authToken) {
+    headers.Authorization = `Bearer ${authToken}`;
   }
 
   const req = http.request(
@@ -75,21 +95,26 @@ function main() {
       path: "/health",
       method: "GET",
       timeout: 2000,
-      headers: {
-        Connection: "close",
-      },
+      headers,
     },
     (res) => {
       let body = "";
+      let truncated = false;
       res.on("data", (chunk) => {
+        if (truncated) return;
         body += chunk;
+        if (Buffer.byteLength(body, "utf8") > MAX_RESPONSE_BODY_BYTES) {
+          body = Buffer.from(body, "utf8").subarray(0, MAX_RESPONSE_BODY_BYTES).toString("utf8");
+          truncated = true;
+        }
       });
       res.on("end", () => {
         if (res.statusCode === 200) {
           console.log("[healthcheck] OK");
           process.exit(0);
         } else {
-          console.error(`[healthcheck] Failed: HTTP ${res.statusCode} - ${body.trim()}`);
+          const suffix = truncated ? " (truncated)" : "";
+          console.error(`[healthcheck] Failed: HTTP ${res.statusCode} - ${body.trim()}${suffix}`);
           process.exit(1);
         }
       });

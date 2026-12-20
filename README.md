@@ -140,10 +140,24 @@ looks healthy but notifies nobody.
 | `npm run cursor -- backup` | Backs up the validated cursor file without contacting Stellar or Telegram |
 | `npm run cursor -- restore --from PATH` | Restores a validated backup while holding the poller lock; replacing an existing cursor requires `--force` |
 | `npm run cursor -- check --archive PATH` | Read-only: compares the cursor with a scan archive and reports identity mismatches, ledger gaps and contradictions; exits non-zero on errors |
+| `npm run cursor -- inspect` | Inspects the validated cursor file and prints its schema metadata and SHA-256 CAS digest without exposing cursor values |
+| `npm run cursor -- backup` | Backs up the validated cursor file without contacting Stellar or Telegram (supports `--if-match DIGEST`) |
+| `npm run cursor -- restore --from PATH` | Restores a validated backup while holding the poller lock and enforcing compare-and-swap checks (`--if-match DIGEST`, `--expected-source-digest DIGEST`); replacing an existing cursor requires `--force` |
+| `npm run cursor -- migrate` | Binds legacy cursor targets to the current network and contract fingerprints while holding the poller lock; resetting mismatched targets requires `--force` |
 
 `/start`, `/help`, and Telegram's command menu are generated from the same
 command metadata used to register handlers. Without `OPERATOR_TELEGRAM_USER_ID`,
 the help and menu omit `/audit`, `/pause`, and `/resume`; configured operator
+commands are labelled "Operator only". With an operator configured, the default
+menu stays public and the full menu is registered with a Telegram `chat` scope
+for that operator's private chat, so unrelated chats never see the privileged
+entries. Telegram caches menus per chat and may keep showing a stale one after a
+configuration change; that is only advertising. Every command is still checked
+by the central operator/allowlist gates on receipt, so a cached menu cannot
+grant access. Help uses static metadata, so it remains available when the poller
+or RPC is unhealthy. Adding a command requires a module in `src/commands/` plus
+its metadata; TypeScript checks that every registry entry has a handler. This
+changes no cursor files or deployment settings.
 commands are labelled "Operator only". Help uses static metadata, so it remains
 available when the poller or RPC is unhealthy. Adding a command requires a module
 in `src/commands/`, an import in `src/commands/index.ts`, metadata in `src/i18n.ts`
@@ -212,6 +226,30 @@ npm start -- --status          # or: node dist/index.js --status
 safe to run from a health check or a cron job while the bot is running. It exits
 `0` when a snapshot was read and `1` when there is none or it is not valid JSON.
 
+## Process exit codes
+
+The process uses distinct exit statuses so supervisors can distinguish application
+failures from intentional stops:
+
+| Code | Meaning | Supervisor guidance |
+|---:|---|---|
+| `0` | Graceful shutdown after the drain and teardown complete | Treat as a clean stop; restart only under an explicit always/restart policy. |
+| `1` | Fatal startup/runtime error | Alert and fix the cause before retrying. |
+| `2` | Telegram rejected `BOT_TOKEN` | Replace the token before restarting. |
+| `3` | Persistent Stellar RPC failures reached the configured threshold | A bounded automatic restart is expected; alert if it repeats. |
+| `4` | CLI usage/input error | Fix the invocation or input; do not retry unchanged. |
+| `130` | A second `SIGINT` forced exit during the graceful-shutdown drain | Intentional operator stop, not an application crash. |
+| `143` | A second `SIGTERM` forced exit during the graceful-shutdown drain | Intentional stop/deploy termination, not an application crash. |
+
+Statuses `130` and `143` use the POSIX `128 + signal number` convention.
+They are emitted only when the same shutdown signal arrives again while the
+first signal's drain is still running; the second signal deliberately bypasses
+the remaining teardown. Configure supervisors to avoid crash alerts or
+unbounded failure-restart loops for these statuses. A restart should occur only
+if the deployment's explicit policy calls for restarting after an operator or
+platform stop. A forced exit may leave the cursor at its last completed flush,
+so the next run can safely resume from persisted state.
+
 ## Cursor backup and restore
 
 The offline cursor command uses `CURSOR_FILE` from the environment or `.env`
@@ -228,6 +266,8 @@ npm run cursor -- backup --out /safe-storage/cursor-before-deploy.json
 npm run cursor -- restore --from /safe-storage/cursor-before-deploy.json --force --ack-replay
 npm run cursor -- history
 npm run cursor -- check --archive ./data/archive
+npm run cursor -- migrate
+npm run cursor -- migrate --force
 ```
 
 Restore validates and normalizes the backup to the current version-1 cursor
@@ -283,6 +323,16 @@ error findings (warnings allowed), `1` means at least one error finding or an
 unreadable cursor/archive. The cursor file does not record a network, so
 network identity is out of scope; point the check at the archive captured for
 the same deployment.
+Each persisted cursor target is bound to a SHA-256 fingerprint of
+`STELLAR_NETWORK_PASSPHRASE` and its contract id (`MARKET_CONTRACT_ID` /
+`SQUAD_CONTRACT_ID`). On startup, the poller detects a changed network or
+contract fingerprint and cold-starts the mismatched target instead of silently
+reusing an incompatible cursor. Legacy cursor files without fingerprints are
+bound automatically on startup, or explicitly offline with `npm run cursor -- migrate`
+(pass `--force` to reset targets whose fingerprint already points to a different
+network or contract). When `MARKET_CONTRACT_ID` and `SQUAD_CONTRACT_ID` are set,
+`restore` also rejects backups with mismatched target fingerprints unless `--force`
+is passed.
 
 Keep backups on persistent storage separate from the deployment's writable
 cursor when possible. On Railway, a one-off command must use the same attached
@@ -731,6 +781,12 @@ change and must be deployed together with a recorded fixture and an operational
 note. The chain remains authoritative if the bot version cannot decode an event.
 
 RPC configuration is read-only: `STELLAR_RPC_URL` must point to a Soroban RPC
+endpoint, and `STELLAR_NETWORK_PASSPHRASE` controls network labeling for
+explorer links. The client sends no signing material and creates no wallet.
+Explorer path components are URL-encoded; custom `STELLAR_EXPLORER_BASE_URL`
+values are supported without changing cursor or decoder compatibility.
+Notifications only link `https:` URLs; any other explorer or app origin renders
+the `tx` label as inert text (see [docs/notification-links.md](docs/notification-links.md)).
 endpoint without embedded credentials (`user:pass@host` is rejected before
 startup, reporting only the affected configuration key). Non-loopback RPC
 endpoints must use `https://`; plain `http://` is accepted only for loopback
@@ -993,6 +1049,19 @@ Two things it deliberately does not do:
 `DEAD_LETTER_FILE` disables the queue entirely, and the poller then behaves
 exactly as it did before the queue existed.
 
+Operators can inspect and manage parked entries offline (without contacting
+Stellar or Telegram) via the DLQ CLI:
+
+```bash
+npm run dlq -- list [--file PATH] [--json]
+npm run dlq -- show <id> [--file PATH] [--json]
+npm run dlq -- ack <id...> [--yes] [--file PATH] [--json]
+npm run dlq -- purge [--older-than <dur>] [--yes] [--file PATH] [--json]
+```
+
+`ack` accepts an explicit bounded list of up to 100 entry IDs (`DEAD_LETTER_MAX_ACK_IDS`),
+performs a dry run unless `--yes` is passed, atomically removes all matched entries in a
+single write-then-rename, and preserves unmatched entries untouched.
 ## Scheduled digests
 
 Set `DIGEST_SCHEDULE` to buffer notifiable events and deliver them as a grouped
@@ -1158,11 +1227,13 @@ proxy requirements, secret lifecycle, verification, and rollback steps.
 | `GET /health/diag` | The same report `/export` produces in the chat, as plain text. `404` when log capture is off. For an operator with host access but no seat in the chat. |
 | `GET /atom` | Opt-in (`ATOM_FEED_ENABLED=true`), read-only Atom 1.0 feed of the most recent decoded events, bounded by `ATOM_FEED_MAX_ENTRIES`. `404` while disabled, `405` for non-GET. Inherits the health listener's bind address and bearer token. See [HTTP endpoints](docs/http-endpoints.md). |
 
-**Container Healthcheck:** A dedicated CLI probe is available for Docker `HEALTHCHECK` or Kubernetes `exec` probes. It reads the same environment variables and exits `0` on success:
+**Container Healthcheck:** A dedicated CLI probe is available for Docker `HEALTHCHECK` or Kubernetes `exec` probes. It reads the same environment variables (`HEALTH_HOST`, `HEALTH_PORT`, and `HEALTH_AUTH_TOKEN`) and exits `0` on success:
 ```bash
 npm run healthcheck
 # or: node dist/healthcheck.js
 ```
+
+When `HEALTH_AUTH_TOKEN` is set, the probe sends `Authorization: Bearer <token>` on its request so non-loopback deployments that require authentication pass their own probe. The token is never printed in probe output. The probe bounds the buffered response body to 64 KiB and appends `(truncated)` to any non-200 failure message that was cut short.
 
 The JSON body is operational status only: poller counters, ledgers, truncated
 cursors, whether a target has an error, automatic floor rewinds
@@ -1229,8 +1300,9 @@ Boot logs the same information as one line, followed by any warnings:
 Configuration (see `.env.example`):
 
 - `HEALTH_HOST` — bind address (default `127.0.0.1`; set to `0.0.0.0` for Docker)
-- `HEALTH_PORT` — TCP port (default `8787`; `0` disables)
+- `HEALTH_PORT` — TCP port `0`–`65535` (default `8787`; falls back to `PORT` when unset; `0` disables; partially numeric values are rejected)
 - `HEALTH_STALE_MS` — degraded if no successful poll within this window after the first success (default `90000`; `0` disables)
+- `HEALTH_AUTH_TOKEN` — optional bearer token for all health/metrics routes; an Authorization header over 4096 UTF-8 bytes (including `Bearer `) is rejected with the same empty `401` as any malformed value
 - `ATOM_FEED_ENABLED` — enable the read-only `GET /atom` feed (default `false`)
 - `ATOM_FEED_MAX_ENTRIES` — maximum decoded events retained for that feed (default `50`, minimum `1`)
 - `ATOM_FEED_SELF_URL` — optional public https URL used as the feed's self link (default unset)
@@ -1315,7 +1387,7 @@ src/
   dev/
     seedCursor.ts          credential-free local cursor seeder (npm run seed:cursor)
   stellar/
-    client.ts              Soroban RPC client + explorer links (tx + contract)
+    client.ts              Soroban RPC client + explorer links (tx, account incl. muxed M…, contract)
     events.ts              cursor-paginated getEvents (+ the standalone CLI)
     decode.ts              typed decoding of both contracts' events
     replay.ts              cursor-range replay engine + runReplayCli() (npm run replay)
@@ -1389,9 +1461,11 @@ what it claims. Two checks enforce that, and CI runs both after `npm ci`:
 
 - `npm run lockfile:check` — offline. The lockfile is `lockfileVersion` 3, its
   root entry matches `package.json`'s dependency ranges exactly, every package
-  resolves to a `registry.npmjs.org` tarball with a `sha512` integrity hash, and
-  every direct dependency is pinned at the top level. Drift is reported by
-  package name instead of being silently re-resolved.
+  resolves to a `registry.npmjs.org` tarball with a `sha512` integrity hash,
+  every direct dependency is pinned at the top level, and no package declares
+  install-time lifecycle scripts (`hasInstallScript: true`) unless it is on the
+  reviewed `INSTALL_SCRIPT_ALLOWLIST` in `scripts/check-lockfile.mjs`. Drift is
+  reported by package name instead of being silently re-resolved.
 - `npm run lockfile:reproduce` — asks npm to regenerate the lockfile from itself
   in a scratch directory and fails if the resolved package set changes, so a
   hand-edited or partially-resolved lockfile cannot land. The repository working

@@ -79,12 +79,20 @@ The replay CLI is invoked via `npm run replay -- [flags]` or entrypoint `src/rep
 | `--mock` | Boolean flag | Select the local mock profile (`MIMIR_PROFILE=mock`). | `false` |
 | `--progress-file` | `<path>` | Persist per-page checkpoint state (`mimir-replay-progress-v1`) for resumable replays. Includes a normalized `filterFingerprint` (network, range, contracts, and contract IDs); incompatible resume attempts are rejected with exit code `2` and an actionable message. | None |
 | `--rpm` | `<number>` | Maximum RPC requests per minute across health and event fetches. Must be $> 0$. | Unlimited |
+| `--progress-file` | `<path>` | Checkpoint replay progress atomically after each page (and after each committed output record when `--output-file` is used) so interrupted runs can resume. | None |
+| `--output-file` | `<path>` | Append committed replay event records as LF-delimited JSONL (`--out` alias). On resume, trims any incomplete trailing line without truncating or duplicating committed records. | None |
+| `--rpm` | `<number>` | Maximum RPC requests per minute across `getHealth` and `getEvents` calls. | Unlimited |
+| `--plan-digest` | `<sha256>` | Plan digest printed by a dry-run preview of the same range and `--contract` selection. Required with `--send`; ignored in dry-run. Must be 64 lowercase hex characters. | None (required for `--send`) |
 
 ### Exit Codes
 
 * **`0`:** Scan completed successfully (even if some events were skipped, deduplicated, or capped).
+* **`1`:** Fatal runtime error (RPC unreachable, invalid network passphrase, or missing config in `--send` mode).
+* **`2`:** Usage error (missing `--from`, non-numeric or negative ledger, `--to` earlier than `--from`, invalid `--contract`/`--rpm`, or an incompatible/corrupt `--progress-file`).
 * **`1`:** Fatal runtime error (RPC unreachable, nonmonotonic RPC page ledger boundaries, invalid network passphrase, or missing config in `--send` mode).
 * **`2`:** Usage error (missing `--from`, non-numeric or negative ledger, `--to` earlier than `--from`, or invalid `--contract`).
+* **`130`:** Replay cancelled by `SIGINT` (Ctrl+C). Only committed page progress is flushed to `--progress-file` with `status: "cancelled"` and `resumable: true` so the run can be safely resumed without reporting success.
+* **`2`:** Usage error (missing `--from`, non-numeric or negative ledger, `--to` earlier than `--from`, invalid `--contract`, missing/malformed `--plan-digest`, or a digest that does not match the current plan).
 
 ---
 

@@ -1,6 +1,12 @@
 /**
  * Format decoded contract events into Telegram HTML messages.
- * ... (unchanged header preserved)
+ *
+ * Telegram HTML supports a strict subset of HTML tags:
+ * <b>, <i>, <code>, <a>, <s>, <u>, <pre>, <tg-spoiler>, etc.
+ * Here we restrict formatting exclusively to <b>, <i>, <code>, and <a>
+ * as per Telegram event notification specifications.
+ *
+ * Every interpolated dynamic value goes through escapeHtml or escapeHtmlAttr.
  */
 
 import {
@@ -11,29 +17,51 @@ import {
   type DecodedEvent,
 } from "../stellar/decode.js";
 import { confidenceIndicator } from "./confidence.js";
+import { sanitizeUserText } from "./sanitize.js";
 import {
   clip,
+  clipUtf16,
   eventExplorerUrl,
   eventAllowedByCategory,
+  eventTxHash,
   formatPlainTextEvent,
   safeErrorMessage,
+  isolateAmount,
+  TELEGRAM_MAX_MESSAGE_LENGTH,
+  utf16Length,
+  resolveNotificationLocale,
+  type RouteLocaleConfig,
 } from "./format.js";
+import { safeLinkUrl } from "./link-safety.js";
 import type { StellarConfig } from "../config.js";
 import { messagesFor, type Messages } from "../i18n.js";
 
+/**
+ * Escape HTML special characters in body text: &, <, and >.
+ * (Double and single quotes can also be escaped safely).
+ */
 export function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (ch) => {
     switch (ch) {
-      case "&": return "&amp;";
-      case "<": return "&lt;";
-      case ">": return "&gt;";
-      case '"': return "&quot;";
-      case "'": return "&#39;";
-      default: return ch;
+      case "&":
+        return "&amp;";
+      case "<":
+        return "&lt;";
+      case ">":
+        return "&gt;";
+      case '"':
+        return "&quot;";
+      case "'":
+        return "&#39;";
+      default:
+        return ch;
     }
   });
 }
 
+/**
+ * Escape attribute values for HTML links (specifically href).
+ */
 export function escapeHtmlAttr(url: string): string {
   return escapeHtml(url);
 }
@@ -68,31 +96,40 @@ function footerHtml(config: StellarConfig, event: DecodedEvent): string {
   return tx ? `<i>${ledger}</i> · ${tx}` : `<i>${ledger}</i>`;
 }
 
-function headlineHtml(event: DecodedEvent): string | null {
+/**
+ * HTML event headlines covering every market and squad event.
+ */
+function headlineHtml(messages: Messages, event: DecodedEvent): string | null {
   const p = event.payload;
+  const t = messages.notificationHtml;
+
   switch (p.name) {
+    // ── mimir-market ────────────────────────────────────────────────────────
     case "claim_created":
       return t.claimCreated(
         escapeHtml(String(p.claimId)),
-        escapeHtml(clip(p.category)),
+        escapeHtml(clip(sanitizeUserText(p.category))),
         whoHtml(p.creator),
       );
+
     case "claim_challenged":
       return t.claimChallenged(
         escapeHtml(String(p.claimId)),
         usdcHtml(p.stake),
         whoHtml(p.challenger),
       );
-    case "claim_resolved": {
-      const summaryPart = p.summary ? `\n<i>${escapeHtml(clip(p.summary))}</i>` : "";
-      return (
-        `⚖️ <b>Claim #${escapeHtml(String(p.claimId))} resolved</b> — winner: <b>${escapeHtml(winnerSideLabel(p.winnerSide))}</b>\n` +
-        `Confidence: ${escapeHtml(confidenceIndicator(p.confidence))}` +
-        summaryPart
+
+    case "claim_resolved":
+      return t.claimResolved(
+        escapeHtml(String(p.claimId)),
+        escapeHtml(winnerSideLabel(p.winnerSide)),
+        escapeHtml(confidenceIndicator(p.confidence)),
+        p.summary ? escapeHtml(clip(sanitizeUserText(p.summary))) : null,
       );
-    }
+
     case "claim_cancelled":
-      return `🚫 <b>Claim #${escapeHtml(String(p.claimId))} cancelled</b> — stakes returned`;
+      return t.claimCancelled(escapeHtml(String(p.claimId)));
+
     case "market_settled":
       return t.marketSettled(
         escapeHtml(String(p.claimId)),
@@ -100,6 +137,7 @@ function headlineHtml(event: DecodedEvent): string | null {
         usdcHtml(p.totalFees),
         usdcHtml(p.owedToChallengers),
       );
+
     case "challenger_paid":
       return t.challengerPaid(
         escapeHtml(String(p.claimId)),
@@ -109,20 +147,26 @@ function headlineHtml(event: DecodedEvent): string | null {
         usdcHtml(p.gross),
         usdcHtml(p.fee),
       );
+
     case "fee_claimed":
-      return `🧾 <b>Fees claimed</b> — ${usdcHtml(p.amount)} to ${whoHtml(p.recipient)}`;
+      return t.feeClaimed(usdcHtml(p.amount), whoHtml(p.recipient));
+
     case "withdrawal":
-      return `📤 <b>Withdrawal</b> — ${usdcHtml(p.amount)} to ${whoHtml(p.to)}`;
+      return t.withdrawal(usdcHtml(p.amount), whoHtml(p.to));
+
     case "withdrawal_pending":
-      return `⏳ <b>Withdrawal parked</b> — ${usdcHtml(p.amount)} claimable by ${whoHtml(p.to)}`;
+      return t.withdrawalPending(usdcHtml(p.amount), whoHtml(p.to));
+
+    // ── mimir-squad ─────────────────────────────────────────────────────────
     case "market_created":
       return t.marketCreated(
         escapeHtml(String(p.marketId)),
-        escapeHtml(clip(p.question)),
+        escapeHtml(clip(sanitizeUserText(p.question))),
         whoHtml(p.captain),
         escapeHtml(String(p.feeBps)),
         escapeHtml(new Date(p.deadline * 1000).toISOString()),
       );
+
     case "deposited":
       return t.deposited(
         escapeHtml(String(p.marketId)),
@@ -130,6 +174,7 @@ function headlineHtml(event: DecodedEvent): string | null {
         escapeHtml(squadSideLabel(p.side)),
         whoHtml(p.participant),
       );
+
     case "withdrawn":
       return t.withdrawn(
         escapeHtml(String(p.marketId)),
@@ -137,6 +182,7 @@ function headlineHtml(event: DecodedEvent): string | null {
         usdcHtml(p.amount),
         escapeHtml(squadSideLabel(p.side)),
       );
+
     case "resolved":
       return t.resolved(
         escapeHtml(String(p.marketId)),
@@ -144,6 +190,7 @@ function headlineHtml(event: DecodedEvent): string | null {
         usdcHtml(p.poolA),
         usdcHtml(p.poolB),
       );
+
     case "claimed":
       return t.claimed(
         escapeHtml(String(p.marketId)),
@@ -152,8 +199,11 @@ function headlineHtml(event: DecodedEvent): string | null {
         usdcHtml(p.gross),
         usdcHtml(p.fee),
       );
+
     case "fees_claimed":
-      return `🧾 <b>Squad fees claimed</b> — ${usdcHtml(p.amount)} to ${whoHtml(p.recipient)}`;
+      return t.feesClaimedSquad(usdcHtml(p.amount), whoHtml(p.recipient));
+
+    // Admin events and undecodable shapes get no notification.
     case "oracle_changed":
     case "ownership_transferred":
     case "agent_attributed":
@@ -165,11 +215,15 @@ function headlineHtml(event: DecodedEvent): string | null {
     case "admin":
     case "unknown":
       return null;
+
     default:
       return null;
   }
 }
 
+/**
+ * Fallback message formatted in Telegram HTML when formatting throws.
+ */
 /** Options for {@link formatFallbackEventHtml}. */
 export interface FallbackHtmlOptions {
   /**
@@ -197,14 +251,21 @@ export function formatFallbackEventHtml(
   const contract = escapeHtml(shortAddress(event.contractId ?? "unknown"));
   const ledger = escapeHtml(String(event.ledger ?? "unknown"));
   const safeReason = escapeHtml(safeErrorMessage(reason));
-  const txPart = event.txHash
-    ? ` · <a href="${escapeHtmlAttr(txExplorerUrl(config, event.txHash))}">tx</a>`
-    : "";
-  return messagesFor(
+  // Never an `<a href="">`: an unusable hash or unsafe origin renders inert text.
+  const tx = event.txHash ? (txLinkHtml(config, event) ?? escapeHtml("tx")) : null;
+  const txPart = tx ? ` · ${tx}` : "";
+  const message = messagesFor(
     resolveNotificationLocale(config, { source: event?.source }),
   ).notificationHtml.fallbackEvent(source, contract, ledger, safeReason, txPart);
+  return utf16Length(message) <= TELEGRAM_MAX_MESSAGE_LENGTH
+    ? message
+    : clipUtf16(message, TELEGRAM_MAX_MESSAGE_LENGTH);
 }
 
+/**
+ * Format a decoded event into Telegram HTML.
+ * Returns null when the event has no notification summary or is filtered out.
+ */
 export function formatEventHtml(
   config: StellarConfig &
     RouteLocaleConfig & {
@@ -219,10 +280,15 @@ export function formatEventHtml(
     const head = headlineHtml(messages, event);
     if (head === null) return null;
     const body = `${head}\n${footerHtml(config, event)}`;
-    if (config.channelPreviewMode) {
-      return `${messages.notificationHtml.previewModePrefix}\n${body}`;
-    }
-    return body;
+    const withPrefix = config.channelPreviewMode
+      ? `${messages.notificationHtml.previewModePrefix}\n${body}`
+      : body;
+    // Telegram measures the 4096 limit in UTF-16 units AFTER entity handling.
+    // The string we send is the source the API parses, so measure that source
+    // and truncate on a safe boundary rather than let the API reject us.
+    return utf16Length(withPrefix) <= TELEGRAM_MAX_MESSAGE_LENGTH
+      ? withPrefix
+      : clipUtf16(withPrefix, TELEGRAM_MAX_MESSAGE_LENGTH);
   } catch (err) {
     return formatFallbackEventHtml(config, event, safeErrorMessage(err));
   }
