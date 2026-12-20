@@ -60,6 +60,14 @@ export const COMMAND_DETAILS: Record<string, CommandDetail> = {
     description: "Display a paginated, bounded list of recent canonical contract event summaries retained in memory.",
     examples: ["/events", "/events 1", "/events 2"],
   },
+  fees: {
+    usage: "/fees",
+    arguments: "None — operator only: summarizes fee events from the retained event window",
+    whoCanRun: "Operator only",
+    operatorOnly: true,
+    description: "Summarize fee events from the retained event window, showing total fees, breakdown by contract and recipient, and the covered ledger range.",
+    examples: ["/fees"],
+  },
   audit: {
     usage: "/audit",
     arguments: "None",

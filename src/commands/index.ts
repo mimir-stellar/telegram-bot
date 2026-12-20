@@ -23,6 +23,7 @@ import "./about.js";
 import "./menu.js";
 import "./status.js";
 import "./events.js";
+import "./fees.js"; // operator-only: summarize fee events from retained window
 import "./audit.js";
 import "./contracts.js";
 import "./filters.js";
@@ -152,6 +153,7 @@ export {
   digestPreviewCommand,
   DIGEST_PREVIEW_UNAVAILABLE,
 } from "./digest-preview.js";
+export { feesCommand, feesMessage } from "./fees.js";
 export { followCommand, followQuotaMessage } from "./follow.js";
 export { unfollowCommand } from "./unfollow.js";
 export { followsCommand } from "./follows.js";
