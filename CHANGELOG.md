@@ -187,6 +187,12 @@ All notable changes to this project are documented here.
   verbatim with its original spelling; the redundant public/neutral key sets are
   removed so the keep rule ("not private → kept") is explicit. Covered by
   `tests/app-links.test.mjs`.
+- The production Docker image (`runner` stage) now starts with
+  `CMD ["node", "dist/index.js"]` instead of `CMD ["npm", "start"]`, so node is
+  PID 1 and `SIGTERM` from `docker stop` or an orchestrator reaches the graceful
+  shutdown drain directly. Same entry point as `npm start`; no configuration
+  change. The README "Graceful shutdown" section documents the drain and grace
+  period under this entrypoint. Covered by `tests/dockerfile-cmd.test.mjs`.
 
 ### Tests
 

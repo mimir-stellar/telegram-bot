@@ -17,7 +17,8 @@
  *     - defines `builder`, `dev`, and `runner` stages
  *     - `dev` extends `builder` (not an external image)
  *     - `runner` omits devDependencies (`--omit=dev`); `dev` does not
- *     - `runner` CMD starts `npm start`; the `dev` stage has no such CMD
+ *     - `runner` CMD runs `node dist/index.js` directly; the `dev` stage has no
+ *       production start CMD
  *     - `dev` sets NODE_ENV=development and the same non-root UID/GID
  *     - `dev` appears before `runner`; exactly three FROM statements
  *     - base images stay pinned to node:20-alpine (no unrelated upgrades)
@@ -111,17 +112,20 @@ test("Dockerfile: dev stage does NOT omit devDependencies", () => {
   );
 });
 
-test("Dockerfile: runner stage CMD starts the production server (npm start)", () => {
-  assert.ok(
-    runnerStageBlock().includes("npm") && runnerStageBlock().includes("start"),
-    "runner CMD must invoke 'npm start'",
+test("Dockerfile: runner stage CMD starts the production server (node dist/index.js)", () => {
+  // Exec form with node as PID 1 so SIGTERM reaches the drain handlers; see
+  // tests/dockerfile-cmd.test.mjs for the wrapper-rejection cases.
+  assert.match(
+    runnerStageBlock(),
+    /^CMD\s+\["node",\s*"dist\/index\.js"\]\s*$/m,
+    'runner CMD must be ["node", "dist/index.js"]',
   );
 });
 
 test("Dockerfile: dev stage carries no production 'npm start' CMD", () => {
   const cmdLine = devStageBlock().match(/^CMD\s+(.+)$/m)?.[1] ?? "";
   assert.ok(
-    !cmdLine.includes('"start"'),
+    !cmdLine.includes('"start"') && !cmdLine.includes("dist/index.js"),
     `dev stage must not default to 'npm start' (it is the mock/dev image), got CMD: ${cmdLine}`,
   );
 });

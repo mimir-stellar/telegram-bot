@@ -114,6 +114,10 @@ docker run -d \
   mimir-telegram-bot
 ```
 
+The image runs `node dist/index.js` directly (exec-form `CMD`, node as PID 1),
+the same program `npm start` runs, so `docker stop` triggers the graceful
+drain described in [Graceful shutdown](#graceful-shutdown).
+
 `.env.example` ships with the live Stellar Testnet contract ids, so the only two
 values you must supply are `BOT_TOKEN` and `TELEGRAM_CHAT_ID`. To split traffic,
 set `TELEGRAM_MARKET_CHAT_ID` and/or `TELEGRAM_SQUAD_CHAT_ID`; each overrides the
@@ -1130,6 +1134,30 @@ written to a temporary file and renamed, so the worst case is resuming from the
 last completed cycle. The teardown after the flush is capped too —
 `SHUTDOWN_TIMEOUT_MS + 10000` ms, then the process exits `1` with the cursor
 file already written.
+
+### Under the container entrypoint
+
+The production `Dockerfile` starts the bot with `CMD ["node", "dist/index.js"]`
+in exec form, so node itself is PID 1 and receives the runtime's stop signal
+directly (it used to be `npm start`, which put npm at PID 1 between the signal
+and the handlers above). With that entrypoint:
+
+- `docker stop` / a Kubernetes pod termination sends `SIGTERM` to node, which
+  runs the drain above and exits `0` once the cursor is flushed and teardown
+  completes.
+- A second `SIGTERM` while the drain runs exits `143` immediately (the cursor
+  file stays intact, as above).
+- The runtime's grace period must cover the drain: the worst case is
+  `SHUTDOWN_TIMEOUT_MS + 10000` ms (20 s at the default) before the teardown cap
+  forces exit `1`. Docker's default `--stop-timeout` / Compose
+  `stop_grace_period` and Kubernetes' default `terminationGracePeriodSeconds`
+  are 10 s and 30 s; raise the Docker/Compose value (for example
+  `stop_grace_period: 30s`) or lower `SHUTDOWN_TIMEOUT_MS` if the runtime would
+  otherwise `SIGKILL` the process mid-drain. A `SIGKILL` skips the flush, so the
+  bot resumes from the last completed cycle's cursor.
+- Nothing else changes: same entry point, environment variables, exit codes,
+  and `/health` behaviour as `npm start`. Non-Docker deployments (Railway's
+  `npm start`, a local `npm start`) are unaffected.
 
 Where the drain is visible:
 
