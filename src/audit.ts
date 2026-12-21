@@ -27,7 +27,7 @@
  *     never fatal.
  */
 
-import { mkdir, appendFile, readFile } from "node:fs/promises";
+import { mkdir, appendFile, readFile, readdir, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 
 import type { ContractSource } from "./stellar/decode.js";
@@ -82,6 +82,26 @@ export const AUDIT_MAX_BUFFERED = 500;
 
 /** Most entries a single report reads from disk. */
 export const AUDIT_REPORT_MAX_ENTRIES = 500;
+
+/** Default byte budget for the active audit JSONL file before rotating (1 MiB). */
+export const AUDIT_FILE_MAX_BYTES = 1_048_576;
+
+/** Default number of rotated audit archive generations retained (`<file>.1` .. `<file>.N`). */
+export const AUDIT_FILE_MAX_GENERATIONS = 5;
+
+export interface AuditRotationOptions {
+  /**
+   * Maximum byte size of the active audit file before rotating.
+   * Set to `0` to disable size-based rotation. Defaults to {@link AUDIT_FILE_MAX_BYTES}.
+   */
+  maxBytes?: number | undefined;
+  /**
+   * Maximum number of rotated archive generations to retain (`<file>.1` .. `<file>.N`).
+   * `0` keeps no rotated archives (the active file is removed on rotation).
+   * Defaults to {@link AUDIT_FILE_MAX_GENERATIONS}.
+   */
+  maxGenerations?: number | undefined;
+}
 
 export interface AuditEntry {
   /** On-disk format version. */
@@ -291,16 +311,145 @@ export function createAuditLog(opts: { max?: number } = {}): AuditLog {
 
 // ── JSONL persistence ────────────────────────────────────────────────────────
 
+function isMissingFileError(err: unknown): boolean {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "code" in err &&
+    (err as NodeJS.ErrnoException).code === "ENOENT"
+  );
+}
+
+function normalizeMaxBytes(value: number | undefined): number {
+  if (value === undefined) return AUDIT_FILE_MAX_BYTES;
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.floor(value);
+}
+
+function normalizeMaxGenerations(value: number | undefined): number {
+  if (value === undefined) return AUDIT_FILE_MAX_GENERATIONS;
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.floor(value);
+}
+
+interface RotatedGeneration {
+  index: number;
+  filePath: string;
+}
+
+async function listRotatedGenerations(file: string): Promise<RotatedGeneration[]> {
+  const dir = path.dirname(file);
+  const base = path.basename(file);
+  const prefix = `${base}.`;
+
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch (err) {
+    if (isMissingFileError(err)) return [];
+    throw err;
+  }
+
+  const generations: RotatedGeneration[] = [];
+  for (const name of names) {
+    if (!name.startsWith(prefix)) continue;
+    const suffix = name.slice(prefix.length);
+    if (!/^[1-9]\d*$/.test(suffix)) continue;
+    const index = Number.parseInt(suffix, 10);
+    if (!Number.isSafeInteger(index) || index < 1) continue;
+    generations.push({ index, filePath: path.join(dir, name) });
+  }
+
+  // Highest generation index is oldest; return oldest-first.
+  generations.sort((a, b) => b.index - a.index);
+  return generations;
+}
+
 /**
- * Append entries as one JSON object per line. Callers own the error handling:
- * the poller treats a failed append like a failed cursor write (log it, keep
- * running).
+ * List existing audit files for `file` in chronological order (oldest rotated
+ * generation first, active file last).
  */
-export async function appendAuditFile(file: string, entries: readonly AuditEntry[]): Promise<void> {
+export async function listAuditFiles(file: string): Promise<string[]> {
+  const rotated = await listRotatedGenerations(file);
+  const files = rotated.map((g) => g.filePath);
+
+  try {
+    await stat(file);
+    files.push(file);
+  } catch (err) {
+    if (!isMissingFileError(err)) throw err;
+  }
+
+  return files;
+}
+
+async function pruneExcessGenerations(file: string, maxGenerations: number): Promise<void> {
+  const rotated = await listRotatedGenerations(file);
+  for (const gen of rotated) {
+    if (gen.index > maxGenerations) {
+      await rm(gen.filePath, { force: true });
+    }
+  }
+}
+
+async function rotateAuditFile(file: string, maxGenerations: number): Promise<void> {
+  if (maxGenerations <= 0) {
+    await rm(file, { force: true });
+    await pruneExcessGenerations(file, 0);
+    return;
+  }
+
+  await rm(`${file}.${maxGenerations}`, { force: true });
+
+  for (let index = maxGenerations - 1; index >= 1; index -= 1) {
+    try {
+      await rename(`${file}.${index}`, `${file}.${index + 1}`);
+    } catch (err) {
+      if (!isMissingFileError(err)) throw err;
+    }
+  }
+
+  try {
+    await rename(file, `${file}.1`);
+  } catch (err) {
+    if (!isMissingFileError(err)) throw err;
+  }
+
+  await pruneExcessGenerations(file, maxGenerations);
+}
+
+/**
+ * Append entries as one JSON object per line, rotating `file` into
+ * `<file>.1` .. `<file>.N` when appending would exceed `maxBytes`. Callers own
+ * the error handling: the poller treats a failed append like a failed cursor
+ * write (log it, keep running).
+ */
+export async function appendAuditFile(
+  file: string,
+  entries: readonly AuditEntry[],
+  opts: AuditRotationOptions = {},
+): Promise<void> {
   if (entries.length === 0) return;
   await mkdir(path.dirname(file), { recursive: true });
-  const lines = entries.map((e) => JSON.stringify(e)).join("\n");
-  await appendFile(file, `${lines}\n`, "utf8");
+  const payload = `${entries.map((e) => JSON.stringify(e)).join("\n")}\n`;
+  const maxBytes = normalizeMaxBytes(opts.maxBytes);
+  const maxGenerations = normalizeMaxGenerations(opts.maxGenerations);
+
+  if (maxBytes > 0) {
+    let currentBytes = 0;
+    try {
+      const info = await stat(file);
+      currentBytes = info.size;
+    } catch (err) {
+      if (!isMissingFileError(err)) throw err;
+    }
+
+    if (currentBytes > 0 && currentBytes + Buffer.byteLength(payload, "utf8") > maxBytes) {
+      await rotateAuditFile(file, maxGenerations);
+    }
+  }
+
+  await appendFile(file, payload, "utf8");
 }
 
 function isAuditEntry(value: unknown): value is AuditEntry {
@@ -325,38 +474,46 @@ export interface AuditFileSummary {
   unreadableLines: number;
 }
 
-/** Read an audit JSONL file into a bounded report summary. */
+/**
+ * Read an audit JSONL file — and, by default, any rotated generations
+ * (`<file>.1`, `<file>.2`, …) in chronological order — into a bounded report
+ * summary.
+ */
 export async function readAuditFile(
   file: string,
-  opts: { maxEntries?: number } = {},
+  opts: { maxEntries?: number; includeRotated?: boolean } = {},
 ): Promise<AuditFileSummary> {
   const maxEntries = Math.max(1, opts.maxEntries ?? AUDIT_REPORT_MAX_ENTRIES);
+  const includeRotated = opts.includeRotated !== false;
 
-  let raw: string;
+  let files: string[];
   try {
-    raw = await readFile(file, "utf8");
+    files = includeRotated ? await listAuditFiles(file) : [file];
   } catch {
-    return {
-      file,
-      generatedAt: new Date().toISOString(),
-      entries: [],
-      droppedFromReport: 0,
-      unreadableLines: 0,
-    };
+    files = [file];
   }
 
   const all: AuditEntry[] = [];
   let unreadableLines = 0;
 
-  for (const line of raw.split("\n")) {
-    const trimmed = line.trim();
-    if (trimmed === "") continue;
+  for (const currentFile of files) {
+    let raw: string;
     try {
-      const parsed: unknown = JSON.parse(trimmed);
-      if (isAuditEntry(parsed)) all.push(parsed);
-      else unreadableLines += 1;
+      raw = await readFile(currentFile, "utf8");
     } catch {
-      unreadableLines += 1;
+      continue;
+    }
+
+    for (const line of raw.split("\n")) {
+      const trimmed = line.trim();
+      if (trimmed === "") continue;
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (isAuditEntry(parsed)) all.push(parsed);
+        else unreadableLines += 1;
+      } catch {
+        unreadableLines += 1;
+      }
     }
   }
 

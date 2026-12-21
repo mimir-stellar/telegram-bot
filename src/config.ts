@@ -393,6 +393,10 @@ export interface BotConfig extends StellarConfig {
   featureFlags: NotificationFeatureFlags;
   /** Append-only JSONL audit trail (see src/audit.ts). Empty disables it. */
   auditFile: string;
+  /** Maximum byte size of the active audit JSONL file before rotating. `0` disables rotation. */
+  auditFileMaxBytes: number;
+  /** Maximum number of rotated audit archive generations retained (`<file>.1` .. `<file>.N`). */
+  auditFileMaxGenerations: number;
   /**
    * Number of recent event ids retained per contract to suppress redelivery
    * across overlapping pages, resumed cursors, and restarts. `0` disables it.
@@ -560,6 +564,8 @@ const DEFAULTS = {
   interSendDelayMs: 1_500,
   csvOutputFile: "./data/scanner_output.csv",
   auditFile: "./data/audit.jsonl",
+  auditFileMaxBytes: 1_048_576,
+  auditFileMaxGenerations: 5,
   dedupWindow: 256,
   deadLetterFile: "./data/dead-letter.json",
   deadLetterMax: 100,
@@ -1300,6 +1306,8 @@ export function loadConfig(): BotConfig {
     featureFlags: featureFlagsParsed.flags,
     // Resolved like the cursor file: relative paths anchor to the process cwd.
     auditFile: path.resolve(process.cwd(), read("AUDIT_FILE") ?? DEFAULTS.auditFile),
+    auditFileMaxBytes: c.int("AUDIT_FILE_MAX_BYTES", DEFAULTS.auditFileMaxBytes, 0),
+    auditFileMaxGenerations: c.int("AUDIT_FILE_MAX_GENERATIONS", DEFAULTS.auditFileMaxGenerations, 0),
     // 0 is the documented escape hatch: no redelivery suppression.
     dedupWindow: c.int("EVENT_DEDUP_WINDOW", DEFAULTS.dedupWindow, 0),
     // Resolved like the cursor file: relative paths anchor to the cwd.
@@ -1669,6 +1677,8 @@ export const CONFIG_KEYS: readonly ConfigKeySpec[] = [
   { key: "NOTIFY_SQUAD", secret: false, hasBuiltInDefault: true },
   { key: "SILENT_EVENTS", secret: false, hasBuiltInDefault: true },
   { key: "AUDIT_FILE", secret: false, hasBuiltInDefault: true },
+  { key: "AUDIT_FILE_MAX_BYTES", secret: false, hasBuiltInDefault: true },
+  { key: "AUDIT_FILE_MAX_GENERATIONS", secret: false, hasBuiltInDefault: true },
   { key: "SEND_JOURNAL_FILE", secret: false, hasBuiltInDefault: true },
   { key: "EVENT_DEDUP_WINDOW", secret: false, hasBuiltInDefault: true },
   { key: "DEAD_LETTER_FILE", secret: false, hasBuiltInDefault: true },

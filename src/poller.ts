@@ -3013,7 +3013,10 @@ export function createPoller(deps: PollerDeps) {
     // In-memory auditing still works; there is simply nowhere to persist to.
     if (typeof config.auditFile !== "string" || config.auditFile === "") return;
     try {
-      await appendAuditFile(config.auditFile, pending);
+      await appendAuditFile(config.auditFile, pending, {
+        maxBytes: config.auditFileMaxBytes,
+        maxGenerations: config.auditFileMaxGenerations,
+      });
     } catch (err) {
       console.error(`[poller] could not append audit log: ${errorMessage(err)}`);
     }
