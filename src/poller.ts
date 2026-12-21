@@ -4619,6 +4619,10 @@ export function createPoller(deps: PollerDeps) {
       return recentEvents.list();
     },
 
+    recentClaimEvents(): readonly DecodedEvent[] {
+      return recentEvents.claimEvents();
+    },
+
     /**
      * Run exactly one poll cycle and wait for it to finish.
      *

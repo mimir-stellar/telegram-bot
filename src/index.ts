@@ -292,6 +292,7 @@ async function main(): Promise<void> {
     config,
     status: () => poller.status(),
     recentEvents: () => poller.recentEvents(),
+    recentClaimEvents: () => poller.recentClaimEvents(),
     audit,
     metrics,
     pause: () => poller.pause(),

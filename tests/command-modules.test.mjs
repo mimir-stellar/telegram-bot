@@ -39,6 +39,7 @@ const MENU = [
   "menu",
   "status",
   "events",
+  "claim",
   "audit",
   "contracts",
   "filters",

@@ -27,6 +27,7 @@ import type { FollowStore } from "../subscriptions/store.js";
 import type { BroadcastStore } from "./broadcast.js";
 import type { PendingDigestWindow } from "../notifications/digest-preview.js";
 import type { CanonicalEventSummary } from "./events.js";
+import type { DecodedEvent } from "../stellar/decode.js";
 
 /** Everything a command handler may need, supplied once by `createBot`. */
 export interface CommandDeps {
@@ -63,6 +64,8 @@ export interface CommandDeps {
    * digest window is configured.
    */
   digestWindow?: PendingDigestWindow | undefined;
+  /** Decoded claim events in the same bounded window as `/events`. */
+  recentClaimEvents?: () => readonly DecodedEvent[];
   /** Retained canonical event summaries for `/events`. */
   recentEvents?:
     | (() => readonly CanonicalEventSummary[])
