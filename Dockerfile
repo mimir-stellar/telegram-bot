@@ -16,6 +16,23 @@ COPY . .
 # Build the application
 RUN npm run build
 
+# Development image for the credential-free mock compose stack.
+# Extends the builder stage so devDependencies (including tsx) and the
+# TypeScript source tree remain available; the production runner stage
+# below omits them on purpose.
+FROM builder AS dev
+
+ENV NODE_ENV=development
+
+# Create the same non-root user/group as the runner stage so the shared
+# mock-data named volume is writable under the same UID/GID.
+RUN addgroup -g 1001 nodejs && \
+    adduser -S -u 1001 -G nodejs nodejs && \
+    mkdir -p /app/data && \
+    chown -R nodejs:nodejs /app
+
+USER nodejs
+
 # Production image
 FROM node:20-alpine AS runner
 

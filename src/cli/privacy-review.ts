@@ -1,4 +1,6 @@
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
+import { pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
 import { redactText } from "../redact.js";
 
 /** Categories of finding produced by the privacy review. */
@@ -17,6 +19,7 @@ export interface PrivacyReviewReport {
   filesScanned: number;
   findingCount: number;
   findings: PrivacyFinding[];
+  skipped?: { file: string; reason: "binary" | "oversized" | "unreadable" }[];
 }
 
 interface DetectorRule {
@@ -86,6 +89,17 @@ function escapeMarkdownTableCell(value: string): string {
   return value.replace(/[\r\n]+/g, " ").replace(/\|/g, "\\|");
 }
 
+/** Max bytes read per file to avoid scanning huge/binary blobs by accident. */
+export const MAX_PRIVACY_REVIEW_BYTES = 1024 * 1024;
+
+function isBinaryBuffer(buf: Buffer): boolean {
+  // NUL byte is a strong binary signal; keep the heuristic cheap and deterministic.
+  for (let i = 0; i < buf.length; i++) {
+    if (buf[i] === 0) return true;
+  }
+  return false;
+}
+
 /** Deterministic Markdown rendering of a report. */
 export function formatPrivacyReportMarkdown(report: PrivacyReviewReport): string {
   const lines: string[] = ["# Privacy review", "", `Files scanned: ${report.filesScanned}`, `Findings: ${report.findingCount}`, ""];
@@ -102,11 +116,140 @@ export function formatPrivacyReportMarkdown(report: PrivacyReviewReport): string
   return lines.join("\n") + "\n";
 }
 
+export interface RunPrivacyReviewOptions {
+  /** Max bytes to read per file. Oversized files are skipped. */
+  maxBytes?: number;
+}
+
 /** CLI entry: review the given local files (no network access). */
-export async function runPrivacyReview(files: readonly string[]): Promise<PrivacyReviewReport> {
+export async function runPrivacyReview(
+  files: readonly string[],
+  options: RunPrivacyReviewOptions = {},
+): Promise<PrivacyReviewReport> {
+  const maxBytes = options.maxBytes ?? MAX_PRIVACY_REVIEW_BYTES;
   const sources: { file: string; text: string }[] = [];
+  const skipped: NonNullable<PrivacyReviewReport["skipped"]> = [];
   for (const file of [...files].sort()) {
-    sources.push({ file, text: await readFile(file, "utf8") });
+    let st;
+    try {
+      st = await stat(file);
+    } catch {
+      skipped.push({ file, reason: "unreadable" });
+      continue;
+    }
+    if (!st.isFile()) {
+      // Directories/sockets/etc. are not scannable text sources.
+      skipped.push({ file, reason: "unreadable" });
+      continue;
+    }
+    if (st.size > maxBytes) {
+      skipped.push({ file, reason: "oversized" });
+      continue;
+    }
+    let buf: Buffer;
+    try {
+      buf = await readFile(file);
+    } catch {
+      skipped.push({ file, reason: "unreadable" });
+      continue;
+    }
+    if (isBinaryBuffer(buf)) {
+      skipped.push({ file, reason: "binary" });
+      continue;
+    }
+    sources.push({ file, text: buf.toString("utf8") });
   }
-  return buildPrivacyReport(sources);
+  const report = buildPrivacyReport(sources);
+  if (skipped.length > 0) report.skipped = skipped;
+  return report;
+}
+
+const USAGE = `usage: npm run privacy:review -- [--json] [--max-bytes <n>] <file...>
+
+Scans files for private chat identifiers and secret-shaped values.
+Exits 0 when clean, 1 when findings exist or files were skipped, 2 on usage errors.`;
+
+export interface PrivacyReviewCliIo {
+  stdout: (text: string) => void;
+  stderr: (text: string) => void;
+}
+
+export async function runPrivacyReviewCli(
+  argv: readonly string[] = process.argv.slice(2),
+  io: PrivacyReviewCliIo = {
+    stdout: (text) => process.stdout.write(text),
+    stderr: (text) => process.stderr.write(text),
+  },
+): Promise<number> {
+  let values: { json?: boolean; "max-bytes"?: string; help?: boolean };
+  let positionals: string[];
+  try {
+    ({ values, positionals } = parseArgs({
+      args: [...argv],
+      options: {
+        json: { type: "boolean", default: false },
+        "max-bytes": { type: "string" },
+        help: { type: "boolean", short: "h" },
+      },
+      allowPositionals: true,
+      strict: true,
+    }));
+  } catch (err) {
+    io.stderr(`${err instanceof Error ? err.message : String(err)}\n${USAGE}\n`);
+    return 2;
+  }
+
+  if (values.help) {
+    io.stdout(`${USAGE}\n`);
+    return 0;
+  }
+
+  const files = positionals;
+  if (files.length === 0) {
+    io.stderr(`at least one file is required\n${USAGE}\n`);
+    return 2;
+  }
+
+  let maxBytes = MAX_PRIVACY_REVIEW_BYTES;
+  if (values["max-bytes"] !== undefined) {
+    if (!/^\d+$/.test(values["max-bytes"])) {
+      io.stderr(`--max-bytes must be a positive integer, got "${values["max-bytes"]}"\n${USAGE}\n`);
+      return 2;
+    }
+    maxBytes = Number(values["max-bytes"]);
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
+      io.stderr(`--max-bytes must be a positive integer, got "${values["max-bytes"]}"\n${USAGE}\n`);
+      return 2;
+    }
+  }
+
+  try {
+    const report = await runPrivacyReview(files, { maxBytes });
+    if (values.json) {
+      io.stdout(`${JSON.stringify(report, null, 2)}\n`);
+    } else {
+      let out = formatPrivacyReportMarkdown(report);
+      if (report.skipped && report.skipped.length > 0) {
+        const lines = out.trimEnd().split("\n");
+        lines.push("", "## Skipped files", "");
+        for (const s of report.skipped) {
+          lines.push(`- ${escapeMarkdownTableCell(s.file)} (${s.reason})`);
+        }
+        out = lines.join("\n") + "\n";
+      }
+      io.stdout(out);
+    }
+    const hasProblems = report.findingCount > 0 || (report.skipped?.length ?? 0) > 0;
+    return hasProblems ? 1 : 0;
+  } catch (err) {
+    io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+    return 1;
+  }
+}
+
+const invokedPath = process.argv[1];
+if (invokedPath && import.meta.url === pathToFileURL(invokedPath).href) {
+  void runPrivacyReviewCli().then((code) => {
+    process.exit(code);
+  });
 }

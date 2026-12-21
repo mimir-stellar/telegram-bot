@@ -11,6 +11,10 @@
  * cannot be used to spam a chat with its own replies.
  */
 
+import { type UnknownCommandMessages, UNKNOWN_COMMAND_MESSAGES, messagesFor } from "../i18n.js";
+
+export type { UnknownCommandMessages };
+
 /** How long to suppress repeated hints to the same chat, in milliseconds. */
 export const HINT_COOLDOWN_MS = 30_000;
 
@@ -86,15 +90,18 @@ export function closestCommand(
  * @param typed        - The command the user typed (without leading `/`).
  * @param suggestion   - The closest known command (without leading `/`), or
  *                       null when no good match exists.
+ * @param locale       - Optional BCP-47 locale tag (e.g. `"es"`). Falls back
+ *                       to the English catalogue when unset or unsupported.
  * @returns A plain-text string ready to send.
  */
 export function unknownCommandReply(
   typed: string,
   suggestion: string | null,
+  locale?: string | null,
 ): string {
-  const base = `Unknown command: /${typed}`;
-  if (suggestion === null) return `${base}. Type /help to see available commands.`;
-  return `${base}. Did you mean /${suggestion}?`;
+  const msgs: UnknownCommandMessages = messagesFor(locale).unknownCommandMessages;
+  if (suggestion === null) return msgs.noSuggestion(typed);
+  return msgs.withSuggestion(typed, suggestion);
 }
 
 /**
@@ -123,3 +130,7 @@ export function clearHintState(chatId?: number): void {
     lastHintAt.delete(chatId);
   }
 }
+
+// Keep the English default export for callers that have not yet been
+// updated to pass a locale — matches the pre-localization behaviour exactly.
+export { UNKNOWN_COMMAND_MESSAGES };

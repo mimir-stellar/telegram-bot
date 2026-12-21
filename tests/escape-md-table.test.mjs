@@ -101,3 +101,8 @@ test("escapeMd is not idempotent: all reserved chars grow on a second pass", () 
     );
   }
 });
+
+test("escapeMd preserves empty and Unicode text while escaping mixed punctuation", () => {
+  assert.equal(escapeMd(""), "");
+  assert.equal(escapeMd("雪🙂_!"), "雪🙂\\_\\!");
+});

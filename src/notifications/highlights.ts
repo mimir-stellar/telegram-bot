@@ -6,10 +6,9 @@
  * and applies non-reserved marker strings to the first line of formatted notifications.
  */
 
-import type { DecodedEvent } from "../stellar/decode.js";
+import { USDC_UNIT, type DecodedEvent } from "../stellar/decode.js";
 
-/** 1 USDC in atomic units (7 decimals on Stellar). */
-export const USDC_UNIT = 10_000_000n;
+export { USDC_UNIT };
 
 /** Default threshold for a "large" stake / deposit (100 USDC). */
 export const DEFAULT_LARGE_THRESHOLD = 100n * USDC_UNIT;

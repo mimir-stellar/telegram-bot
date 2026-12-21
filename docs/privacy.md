@@ -98,7 +98,17 @@ The bot reads only public chain data. It does not hold signing keys or any crede
 
 ## Privacy review mode for shareable archives
 
-Before sharing an event archive (JSONL capture) outside the operator's environment, run the privacy review mode. It scans the archive for:
+Before sharing an event archive (JSONL capture) outside the operator's environment, run the privacy review mode. It scans the archive for local files and reports findings without contacting Telegram, RPC, or any other network service.
+
+```bash
+# Markdown report (default)
+npm run privacy:review -- ./data/archive.jsonl
+
+# Machine-readable JSON
+npm run privacy:review -- --json ./data/archive.jsonl
+```
+
+The command exits `0` when no findings are detected and no files are skipped, `1` when findings exist or a file is skipped (binary/oversized/unreadable), and `2` on usage errors. It scans the archive for:
 
 - **Private chat identifiers**: numeric Telegram chat ids and `@username` handles
 - **Secret-shaped values**: Telegram bot tokens, secret/seed strkeys (`S…`, `D…`, `B…`, `T…`), URLs, and opaque tokens of 40 or more characters

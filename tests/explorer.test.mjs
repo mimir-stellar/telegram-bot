@@ -10,7 +10,7 @@ import {
   explorerKeyboard,
   formatEvent,
 } from "../dist/notifications/format.js";
-import { txExplorerUrl } from "../dist/stellar/client.js";
+import { accountExplorerUrl, txExplorerUrl } from "../dist/stellar/client.js";
 import { decodeEvent } from "../dist/stellar/decode.js";
 import { eventCursorLedger } from "../dist/stellar/events.js";
 import { createPoller } from "../dist/poller.js";
@@ -333,4 +333,53 @@ test("payloads and errors expose no tokens, keys, or unbounded remote objects", 
 
   const decoded = decodeEvent("market", { topic: [], value: "x", ledger: 1, txHash: "", ledgerClosedAt: "", id: "e1" });
   assert.ok(JSON.stringify(decoded).length < 2000);
+});
+
+// ── Muxed (M…) account links ─────────────────────────────────────────────────
+
+// Synthetic SEP-23 muxed address: a throwaway ed25519 key (seed = 32 × 0x07)
+// muxed with id 42. Derived offline; no real account or funds behind it.
+const MUXED_BASE_G = "GDVEU3DD4KOFECV66VIHWEZOYX4ZKR3WV27L464SIIPOU2IUI3JCZA57";
+const MUXED = "MDVEU3DD4KOFECV66VIHWEZOYX4ZKR3WV27L464SIIPOU2IUI3JCYAAAAAAAAAAAFIFVM";
+assert.equal(MUXED.length, 69);
+
+test("accountExplorerUrl links a valid 69-char muxed M-address", () => {
+  assert.equal(
+    accountExplorerUrl(testnetConfig(), MUXED),
+    `https://stellar.expert/explorer/testnet/account/${MUXED}`,
+  );
+  assert.equal(
+    accountExplorerUrl(
+      testnetConfig({ networkPassphrase: "Public Global Stellar Network ; September 2015" }),
+      `  ${MUXED}\n`,
+    ),
+    `https://stellar.expert/explorer/public/account/${MUXED}`,
+  );
+});
+
+test("accountExplorerUrl keeps G… and C… accounts working alongside muxed support", () => {
+  const config = testnetConfig();
+  const contract = "C" + "B".repeat(55);
+  assert.equal(accountExplorerUrl(config, MUXED_BASE_G), `https://stellar.expert/explorer/testnet/account/${MUXED_BASE_G}`);
+  assert.equal(accountExplorerUrl(config, contract), `https://stellar.expert/explorer/testnet/account/${contract}`);
+});
+
+test("accountExplorerUrl rejects malformed muxed addresses without producing a link", () => {
+  const config = testnetConfig();
+  const badChecksum = MUXED.slice(0, -1) + (MUXED.endsWith("A") ? "C" : "A");
+  const bad = [
+    MUXED.slice(0, 68), // 68 chars: truncated
+    `${MUXED}A`, // 70 chars: too long
+    badChecksum, // right shape, wrong CRC16
+    "M" + "A".repeat(68), // right shape, garbage payload
+    MUXED.toLowerCase(), // strkeys are upper-case base32
+    MUXED.replace(/A/, "1"), // non-base32 digit
+    "M" + MUXED_BASE_G.slice(1), // 56-char "M…" (G payload re-prefixed)
+    `${MUXED}/../../evil`,
+    `${MUXED}?x=1`,
+    "M",
+  ];
+  for (const address of bad) {
+    assert.equal(accountExplorerUrl(config, address), "", JSON.stringify(address));
+  }
 });

@@ -3,6 +3,7 @@
  *
  * Verifies:
  *  - peekEventName with valid topic symbol, string, Uint8Array.
+ *  - peekEventName reading symbol/string ScVal text directly (fast path, no scValToNative).
  *  - peekEventName with empty topics, missing topic array, null/undefined/non-object.
  *  - peekEventName with malformed or non-symbol/non-string ScVal types (never throws).
  *  - decodeEvent skips full value decoding when shouldDecode returns false for known non-admin events.
@@ -48,6 +49,43 @@ test("peekEventName extracts string from Uint8Array/Buffer topic[0]", () => {
     topic: [Buffer.from("market_settled", "utf8")],
   };
   assert.equal(peekEventName(rawEvent), "market_settled");
+});
+
+test("peekEventName reads a symbol ScVal's text directly (fast path)", () => {
+  // SDK 17 ScVal shape: an arm name in `type` plus a `value` accessor. The
+  // internal `sym` payload is intentionally absent, so a `scValToNative`
+  // fallback would throw — the direct read must still return the name.
+  const rawEvent = {
+    topic: [{ type: "scvSymbol", value: "deposited" }],
+  };
+  assert.equal(peekEventName(rawEvent), "deposited");
+});
+
+test("peekEventName reads a string ScVal's text directly (fast path)", () => {
+  const rawEvent = {
+    topic: [{ type: "scvString", value: "market_created" }],
+  };
+  assert.equal(peekEventName(rawEvent), "market_created");
+});
+
+test("peekEventName falls back safely when a symbol ScVal value is not text", () => {
+  // Arm says symbol but the payload is not text: fall back to scValToNative,
+  // which throws for this shape, so the name is unknown — and nothing throws.
+  assert.equal(peekEventName({ topic: [{ type: "scvSymbol", value: 123 }] }), "");
+});
+
+test("peekEventName never throws when reading a symbol ScVal value throws", () => {
+  const rawEvent = {
+    topic: [
+      {
+        type: "scvString",
+        get value() {
+          throw new Error("boom");
+        },
+      },
+    ],
+  };
+  assert.equal(peekEventName(rawEvent), "");
 });
 
 test("peekEventName returns empty string on empty topics", () => {

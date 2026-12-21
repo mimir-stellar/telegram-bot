@@ -101,6 +101,23 @@ export const RESUME_MESSAGES = {
   stopped: "*Polling cannot resume* — the process is stopping\\.",
 } as const;
 
+// ── Bot: unknown-command hints ───────────────────────────────────────────────
+
+/** Plain-text replies for the unknown-command hint handler. */
+export interface UnknownCommandMessages {
+  /** Sent when a close suggestion exists. `typed` and `suggestion` are bare command names (no leading `/`). */
+  withSuggestion(typed: string, suggestion: string): string;
+  /** Sent when no close suggestion exists. `typed` is the bare command name (no leading `/`). */
+  noSuggestion(typed: string): string;
+}
+
+export const UNKNOWN_COMMAND_MESSAGES: UnknownCommandMessages = {
+  withSuggestion: (typed: string, suggestion: string): string =>
+    `Unknown command: /${typed}. Did you mean /${suggestion}?`,
+  noSuggestion: (typed: string): string =>
+    `Unknown command: /${typed}. Type /help to see available commands.`,
+};
+
 // ── Bot: callback recovery hints ────────────────────────────────────────────
 
 export interface CallbackMessages {
@@ -423,6 +440,7 @@ export interface Messages {
   callbackMessages: CallbackMessages;
   auditCliHint: string;
   commandDescriptions: Readonly<Record<CommandName, string>>;
+  unknownCommandMessages: UnknownCommandMessages;
   notificationMd: NotificationMarkdownTemplates;
   notificationPlain: NotificationPlainTemplates;
   notificationHtml: NotificationHtmlTemplates;
@@ -546,7 +564,7 @@ export const NOTIFICATION_MD: NotificationMarkdownTemplates = {
     `⚠️ *Event Notification Fallback* \\(${source}\\)\nContract: \`${contract}\` · Ledger: ${ledger}${txPart}\nReason: _${reason}_`,
 
   // ── Preview mode prefix ──────────────────────────────────────────────────
-  previewModePrefix: "🧪 *[PREVIEW MODE]*",
+  previewModePrefix: "🧪 *\\[PREVIEW MODE\\]*",
 
   // ── Channel preview headers ──────────────────────────────────────────────
   channelPreviewMarket: "🧪 *Channel Preview — mimir\\-market*",
@@ -692,6 +710,13 @@ export const MIMIR_APP_BUTTON_TEXT = "Open in Mimir";
 // Same shape and MarkdownV2 rules as the English reference strings above.
 // Dynamic values arrive already escaped; static reserved characters are
 // escaped here.
+
+const ES_UNKNOWN_COMMAND_MESSAGES: UnknownCommandMessages = {
+  withSuggestion: (typed: string, suggestion: string): string =>
+    `Comando desconocido: /${typed}. ¿Quisiste decir /${suggestion}?`,
+  noSuggestion: (typed: string): string =>
+    `Comando desconocido: /${typed}. Escribe /help para ver los comandos disponibles.`,
+};
 
 const ES_PAUSE_MESSAGES: PauseMessages = {
   paused:
@@ -1202,6 +1227,7 @@ export const EN_MESSAGES: Messages = {
   callbackMessages: CALLBACK_MESSAGES,
   auditCliHint: AUDIT_CLI_HINT,
   commandDescriptions: COMMAND_DESCRIPTIONS,
+  unknownCommandMessages: UNKNOWN_COMMAND_MESSAGES,
   notificationMd: NOTIFICATION_MD,
   notificationPlain: NOTIFICATION_PLAIN,
   notificationHtml: NOTIFICATION_HTML,
@@ -1220,6 +1246,7 @@ export const ES_MESSAGES: Messages = {
   auditCliHint:
     "Consulta `npm run audit -- --help` para la herramienta de informe independiente.",
   commandDescriptions: ES_COMMAND_DESCRIPTIONS,
+  unknownCommandMessages: ES_UNKNOWN_COMMAND_MESSAGES,
   notificationMd: ES_NOTIFICATION_MD,
   notificationPlain: ES_NOTIFICATION_PLAIN,
   notificationHtml: ES_NOTIFICATION_HTML,
