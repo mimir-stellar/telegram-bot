@@ -217,6 +217,88 @@ test("token bucket supports positional constructor arguments and defaults", () =
   assert.equal(defaultLimiter.refillMs, DEFAULT_REFILL_MS);
 });
 
+test("token bucket rejects negative cost without adding tokens", () => {
+  const clock = createFakeClock(10_000);
+  const limiter = new CommandRateLimiter({
+    capacity: 1,
+    refillMs: 1_000,
+    now: clock.now,
+  });
+
+  assert.equal(limiter.consume("chat"), true);
+  assert.equal(limiter.size(), 1);
+
+  // Negative cost must neither consume nor add tokens / bypass the bucket.
+  assert.equal(limiter.consume("chat", -1), false);
+  assert.equal(limiter.consume("chat", -100), false);
+  assert.equal(limiter.getTokens("chat"), 0);
+});
+
+test("token bucket rejects zero cost without bypassing the bucket", () => {
+  const clock = createFakeClock(10_000);
+  const limiter = new CommandRateLimiter({
+    capacity: 1,
+    refillMs: 1_000,
+    now: clock.now,
+  });
+
+  assert.equal(limiter.consume("chat"), true);
+
+  // Zero cost must not allow an extra command without consuming a token.
+  assert.equal(limiter.consume("chat", 0), false);
+  assert.equal(limiter.consume("chat"), false);
+});
+
+test("token bucket rejects NaN cost without adding tokens", () => {
+  const clock = createFakeClock(10_000);
+  const limiter = new CommandRateLimiter({
+    capacity: 1,
+    refillMs: 1_000,
+    now: clock.now,
+  });
+
+  assert.equal(limiter.consume("chat"), true);
+
+  assert.equal(limiter.consume("chat", NaN), false);
+  assert.equal(limiter.getTokens("chat"), 0);
+});
+
+test("token bucket rejects infinite cost without bypassing the bucket", () => {
+  const clock = createFakeClock(10_000);
+  const limiter = new CommandRateLimiter({
+    capacity: 1,
+    refillMs: 1_000,
+    now: clock.now,
+  });
+
+  assert.equal(limiter.consume("chat"), true);
+
+  assert.equal(limiter.consume("chat", Infinity), false);
+  assert.equal(limiter.consume("chat", -Infinity), false);
+  assert.equal(limiter.getTokens("chat"), 0);
+});
+
+test("token bucket keeps default cost of one and existing refill behavior", () => {
+  const clock = createFakeClock(10_000);
+  const limiter = new CommandRateLimiter({
+    capacity: 1,
+    refillMs: 1_000,
+    now: clock.now,
+  });
+
+  // Default cost (no argument) still consumes exactly one token.
+  assert.equal(limiter.consume("chat"), true);
+  assert.equal(limiter.consume("chat"), false);
+
+  // Positive finite costs still work as before.
+  assert.equal(limiter.consume("chat", 1), false);
+
+  // Refill behavior is unchanged.
+  clock.advance(1_000);
+  assert.equal(limiter.consume("chat", 1), true);
+  assert.equal(limiter.getTokens("chat"), 0);
+});
+
 // ── Integration Tests: Bot Command Rate Limiting ─────────────────────────────
 
 test("bot command rate limiting rejects over-limit requests with no reply", async () => {
