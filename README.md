@@ -504,8 +504,13 @@ truncated by the per-cycle cap, cursor loads, stale cursors and cursor write
 failures.
 
 It is an append-only JSONL file (`data/audit.jsonl` by default; `AUDIT_FILE`
-changes it, leaving the value empty disables it). The poller appends after every
-cycle, so the trail survives restarts alongside the cursor. Read it two ways:
+changes it, leaving the value empty disables it). The active file rotates by
+size into `<AUDIT_FILE>.1`, `<AUDIT_FILE>.2`, … once appending would exceed
+`AUDIT_FILE_MAX_BYTES` (default `1048576` bytes / 1 MiB; `0` disables rotation),
+keeping at most `AUDIT_FILE_MAX_GENERATIONS` rotated archives (default `5`; `0`
+keeps no archives). The poller appends after every cycle, so the trail survives
+restarts alongside the cursor. Both `npm run audit` and `/audit` read across
+rotated generations in chronological order:
 
 ```bash
 npm run audit                  # report from data/audit.jsonl

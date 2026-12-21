@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import test from "node:test";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 
 import {
   appendAuditFile,
@@ -10,16 +12,21 @@ import {
   createAuditLog,
   errorText,
   isErrorKind,
+  listAuditFiles,
   redact,
   readAuditFile,
   renderAuditLine,
   renderAuditReport,
   summarizeAudit,
+  AUDIT_FILE_MAX_BYTES,
+  AUDIT_FILE_MAX_GENERATIONS,
   AUDIT_KINDS,
   AUDIT_MAX_BUFFERED,
   AUDIT_MAX_DETAIL,
 } from "../dist/audit.js";
 import { createPoller } from "../dist/poller.js";
+
+const execFileAsync = promisify(execFile);
 
 // ── Redaction ────────────────────────────────────────────────────────────────
 
@@ -316,6 +323,128 @@ test("readAuditFile rejects garbage JSON objects that are not audit entries", as
     const summary = await readAuditFile(file);
     assert.equal(summary.entries.length, 0);
     assert.equal(summary.unreadableLines, lines.length);
+  } finally {
+    await cleanup();
+  }
+});
+
+// ── Size-based rotation ──────────────────────────────────────────────────────
+
+test("appendAuditFile rotates at maxBytes and bounds rotated generations", async () => {
+  const { file, cleanup } = await tempFile("audit.jsonl");
+  try {
+    const entry = (i) => auditEntry("boot", { at: i, detail: `entry-${String(i).padStart(2, "0")}` });
+    const lineBytes = Buffer.byteLength(`${JSON.stringify(entry(1))}\n`, "utf8");
+    // Budget fits 1 line cleanly; appending a 2nd line triggers rotation.
+    const maxBytes = lineBytes + 10;
+
+    for (let i = 1; i <= 5; i += 1) {
+      await appendAuditFile(file, [entry(i)], { maxBytes, maxGenerations: 2 });
+    }
+
+    // Active file holds entry 5; .1 holds entry 4; .2 holds entry 3; .3 must not exist.
+    const files = await listAuditFiles(file);
+    assert.deepEqual(files, [`${file}.2`, `${file}.1`, file]);
+    await assert.rejects(stat(`${file}.3`), { code: "ENOENT" });
+
+    // readAuditFile reads oldest rotated generation through active file in order.
+    const summary = await readAuditFile(file);
+    assert.deepEqual(
+      summary.entries.map((e) => e.detail),
+      ["entry-03", "entry-04", "entry-05"],
+    );
+    assert.equal(summary.droppedFromReport, 0);
+    assert.equal(summary.unreadableLines, 0);
+
+    // Opting out of rotated files reads only the active file.
+    const activeOnly = await readAuditFile(file, { includeRotated: false });
+    assert.deepEqual(
+      activeOnly.entries.map((e) => e.detail),
+      ["entry-05"],
+    );
+  } finally {
+    await cleanup();
+  }
+});
+
+test("appendAuditFile handles boundary cases: maxGenerations=0, maxBytes=0, and oversized batch", async () => {
+  const { file, cleanup } = await tempFile("audit.jsonl");
+  try {
+    assert.ok(AUDIT_FILE_MAX_BYTES > 0);
+    assert.ok(AUDIT_FILE_MAX_GENERATIONS >= 1);
+
+    // Oversized single batch into an empty file still writes rather than dropping.
+    await appendAuditFile(file, [auditEntry("boot", { at: 1, detail: "oversized-1" })], {
+      maxBytes: 10,
+      maxGenerations: 0,
+    });
+    // Next append with maxGenerations=0 drops the active file without creating .1.
+    await appendAuditFile(file, [auditEntry("boot", { at: 2, detail: "oversized-2" })], {
+      maxBytes: 10,
+      maxGenerations: 0,
+    });
+    await assert.rejects(stat(`${file}.1`), { code: "ENOENT" });
+    const zeroGen = await readAuditFile(file);
+    assert.deepEqual(
+      zeroGen.entries.map((e) => e.detail),
+      ["oversized-2"],
+    );
+
+    // maxBytes=0 disables rotation completely.
+    await appendAuditFile(file, [auditEntry("boot", { at: 3, detail: "no-rotate" })], {
+      maxBytes: 0,
+      maxGenerations: 2,
+    });
+    await assert.rejects(stat(`${file}.1`), { code: "ENOENT" });
+    const disabled = await readAuditFile(file);
+    assert.deepEqual(
+      disabled.entries.map((e) => e.detail),
+      ["oversized-2", "no-rotate"],
+    );
+  } finally {
+    await cleanup();
+  }
+});
+
+test("audit CLI reads across rotated generations in chronological order", async () => {
+  const { file, cleanup } = await tempFile("audit.jsonl");
+  try {
+    const e1 = auditEntry("boot", { at: 1_700_000_001_000, detail: "gen-oldest" });
+    const e2 = auditEntry("cycle_failed", {
+      at: 1_700_000_002_000,
+      source: "market",
+      detail: "gen-middle",
+    });
+    const e3 = auditEntry("cycle_recovered", {
+      at: 1_700_000_003_000,
+      source: "market",
+      detail: "gen-active",
+    });
+    const maxBytes = Buffer.byteLength(`${JSON.stringify(e1)}\n`, "utf8") + 5;
+
+    await appendAuditFile(file, [e1], { maxBytes, maxGenerations: 3 });
+    await appendAuditFile(file, [e2], { maxBytes, maxGenerations: 3 });
+    await appendAuditFile(file, [e3], { maxBytes, maxGenerations: 3 });
+
+    const { stdout: jsonOut } = await execFileAsync(
+      process.execPath,
+      [path.resolve("dist/audit-cli.js"), "--file", file, "--json"],
+      { env: { ...process.env } },
+    );
+    const stats = JSON.parse(jsonOut);
+    assert.equal(stats.total, 3);
+    assert.equal(stats.scanFailures, 1);
+    assert.equal(stats.firstAt, new Date(1_700_000_001_000).toISOString());
+    assert.equal(stats.lastAt, new Date(1_700_000_003_000).toISOString());
+
+    const { stdout: textOut } = await execFileAsync(
+      process.execPath,
+      [path.resolve("dist/audit-cli.js"), "--file", file, "--tail", "5"],
+      { env: { ...process.env } },
+    );
+    assert.ok(textOut.includes("gen-oldest"));
+    assert.ok(textOut.includes("gen-middle"));
+    assert.ok(textOut.includes("gen-active"));
   } finally {
     await cleanup();
   }
