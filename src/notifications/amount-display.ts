@@ -14,7 +14,9 @@ const DEFAULT_MAX_DECIMALS = 2;
  *
  * Unlike `formatUsdc`, this groups integer digits with commas and trims
  * trailing zeros down to `minDecimals`. It never converts to `number`, so
- * large (> 2^63) and sub-cent amounts remain exact.
+ * large (> 2^63) and sub-cent amounts remain exact. When truncation to
+ * `maxDecimals` reduces a negative amount to zero, the leading `-` sign is
+ * dropped so it renders as `0` (or `0.00`) rather than `-0`.
  */
 export function displayUsdc(
   units: bigint | string,
@@ -53,13 +55,14 @@ export function displayUsdc(
   const padded = fractionPart.padEnd(USDC_DECIMALS, '0').slice(0, USDC_DECIMALS);
   const capped = padded.slice(0, maxDecimals);
   let trimmed = capped.replace(/0+$/, '');
+  const isTruncatedZero = /^0+$/.test(integerPart) && trimmed.length === 0;
   if (trimmed.length < minDecimals) {
     trimmed = capped.slice(0, minDecimals);
   }
 
   const grouped = groupDigits(integerPart);
   const body = trimmed.length > 0 ? `${grouped}.${trimmed}` : grouped;
-  return negative ? `-${body}` : body;
+  return negative && !isTruncatedZero ? `-${body}` : body;
 }
 
 /**

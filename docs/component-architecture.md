@@ -42,8 +42,8 @@ The application starts in `main()`, which orchestrates initialization in a speci
 6. **Send function** is bound to the bot's Telegram API.
 7. **Health server** starts on loopback for supervisor probes.
 8. **Telegram long-polling** starts (non-blocking).
-9. **Poller** starts its loop.
-10. **Shutdown handlers** are registered for SIGINT and SIGTERM.
+9. **Poller** starts its loop (acquires the instance lock first; installs minimal SIGINT/SIGTERM handlers as soon as the lock is held, so a signal during the rest of startup releases the lock rather than leaving it behind).
+10. **Shutdown handlers** are registered for SIGINT and SIGTERM (the poller's early handlers are detached first so a signal runs the graceful drain).
 
 The startup is fail-fast: any configuration error or RPC connectivity issue exits non-zero immediately. After startup, the process is fail-soft: no single failure ends it.
 
@@ -213,6 +213,18 @@ Thin wrapper around Stellar SDK's `rpc.Server` with explorer URL helpers.
 - **Read-only**: Only `getEvents` and `getHealth` are used
 - **Unauthenticated**: Public Testnet RPC requires no keys
 - **HTTP-aware**: Allows HTTP for local quickstart containers
+
+**Explorer link helpers** (`STELLAR_EXPLORER_BASE_URL` + network segment) return
+`""` instead of a link when the identifier is not well-formed:
+
+| Helper | Accepted identifier |
+| --- | --- |
+| `txExplorerUrl` | bounded alphanumeric token (callers check the 64-hex hash) |
+| `accountExplorerUrl` | `G…` or `C…` strkey (56 chars), or muxed `M…` strkey (69 chars, SEP-23) with a valid version byte and CRC16 checksum |
+| `contractExplorerUrl` | `C…` strkey (56 chars) |
+
+A malformed muxed address (wrong length, lower case, bad checksum) yields no
+link; surrounding whitespace is trimmed before validation.
 
 ## Data Flow
 

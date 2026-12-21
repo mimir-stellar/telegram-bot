@@ -109,32 +109,32 @@ export function summarizeFees(events: FeeEventInput[]): FeeSummary {
 
 export function feeSummaryMessage(summary: FeeSummary): string {
   const lines: string[] = [];
-  lines.push("**Fee summary**");
+  lines.push("*Fee summary*");
 
   if (summary.count === 0 || summary.total === 0n) {
-    lines.push("No fees in window.");
+    lines.push("No fees in window\\.");
     return lines.join("\n");
   }
 
-  lines.push(`\**Total:\** ${escapeMd(formatUsdc(summary.total))}`);
-  lines.push(`\**Events:\** ${escapeMd(String(summary.count))}`);
+  lines.push(`*Total:* ${escapeMd(formatUsdc(summary.total))}`);
+  lines.push(`*Events:* ${escapeMd(String(summary.count))}`);
 
   if (summary.byContract.length > 0) {
     lines.push("");
-    lines.push("**By contract:**");
+    lines.push("*By contract:*");
     for (const entry of summary.byContract) {
       lines.push(
-        `- ${escapeMd(shortAddress(entry.contractId))}: ${escapeMd(formatUsdc(entry.total))}`,
+        `\\- ${escapeMd(shortAddress(entry.contractId))}: ${escapeMd(formatUsdc(entry.total))}`,
       );
     }
   }
 
   if (summary.byRecipient.length > 0) {
     lines.push("");
-    lines.push("**By recipient:**");
+    lines.push("*By recipient:*");
     for (const entry of summary.byRecipient) {
       lines.push(
-        `- ${escapeMd(shortAddress(entry.recipient))}: ${escapeMd(formatUsdc(entry.total))}`,
+        `\\- ${escapeMd(shortAddress(entry.recipient))}: ${escapeMd(formatUsdc(entry.total))}`,
       );
     }
   }

@@ -178,6 +178,13 @@ All notable changes to this project are documented here.
   to support the new validated flags.
 - `SEND_SPACING_MS` in `poller.ts` (previously a module-level constant) is replaced by
   `config.interSendDelayMs` so the value is configurable without a code change.
+- `sanitizeShareLink()` in `src/notifications/app-links.ts` now matches private
+  query keys case-insensitively, so `Invite`, `TOKEN`, `Signature` and other case
+  variants are dropped (and the fragment with them) like their lowercase forms.
+  Previously they passed through unchanged. Every other key is still kept
+  verbatim with its original spelling; the redundant public/neutral key sets are
+  removed so the keep rule ("not private → kept") is explicit. Covered by
+  `tests/app-links.test.mjs`.
 
 ### Tests
 
