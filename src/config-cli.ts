@@ -63,6 +63,8 @@ export const KNOWN_CONFIG_KEYS: ReadonlySet<string> = new Set([
   "EVENT_CATEGORIES",
   "CLAIM_CATEGORIES",
   "AUDIT_FILE",
+  "AUDIT_FILE_MAX_BYTES",
+  "AUDIT_FILE_MAX_GENERATIONS",
   "EVENT_DEDUP_WINDOW",
   "DEAD_LETTER_FILE",
   "DEAD_LETTER_MAX",
@@ -213,6 +215,10 @@ function resolveSettingValue(
       return String(config.maxNotificationsPerCycle);
     case "AUDIT_FILE":
       return config.auditFile;
+    case "AUDIT_FILE_MAX_BYTES":
+      return String(config.auditFileMaxBytes);
+    case "AUDIT_FILE_MAX_GENERATIONS":
+      return String(config.auditFileMaxGenerations);
     case "EVENT_DEDUP_WINDOW":
       return String(config.dedupWindow);
     case "HEALTH_HOST":

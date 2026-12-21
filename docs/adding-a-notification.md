@@ -351,8 +351,9 @@ When implementing a real event in code, add coverage across the test suite:
   - Verify missing fields, wrong scalar types, negative amounts, or invalid addresses degrade safely to `{ name: "unknown" }`.
 - **`tests/schema-validation.test.mjs`**:
   - Verify `validateTopicSchema("market", "claim_escalated", ...)` accepts `[sym("claim_escalated"), u64(1), addrVal(ADDR)]` and rejects wrong topic counts or swapped topic kinds.
-- **`tests/i18n.test.mjs` & `tests/markdown-lint.test.mjs`**:
+- **`tests/i18n.test.mjs`, `tests/markdown-lint.test.mjs` & `tests/markdown-v2-builders.test.mjs`**:
   - Verify `NOTIFICATION_MD.claimEscalated(...)` passes `assertValidMarkdownV2` (`lintMarkdownV2`) and `NOTIFICATION_PLAIN.claimEscalated(...)` contains no unescaped Markdown characters or backslashes.
+  - Verify rendered output from notification, summary, and command builders passes `assertStrictMarkdownV2` (`tests/helpers/markdown-v2-checker.mjs`) with hostile inputs (balanced entities, valid escapes, and no unescaped reserved characters inside or outside formatting entities).
 - **`tests/format.test.mjs` & `tests/plaintext-fallback.test.mjs`**:
   - Verify `formatEvent(config, event)` produces valid MarkdownV2, escapes hostile characters in `reason`, truncates long strings via `clip`, and attaches the explorer inline keyboard.
   - Verify `formatPlainTextEvent(config, event)` produces clean plain text and is used when Telegram returns `400: Bad Request: can't parse entities`.
@@ -465,7 +466,7 @@ Use this checklist when opening a pull request that adds a new contract notifica
 - [ ] **Tests (`tests/*.test.mjs`)**
   - [ ] Added decoder unit tests in `tests/decode.test.mjs` / `tests/decode-fixtures.test.mjs`.
   - [ ] Added topic schema tests in `tests/schema-validation.test.mjs`.
-  - [ ] Added localization and MarkdownV2 lint tests in `tests/i18n.test.mjs` and `tests/markdown-lint.test.mjs`.
+  - [ ] Added localization, MarkdownV2 lint, and strict builder entity tests in `tests/i18n.test.mjs`, `tests/markdown-lint.test.mjs`, and `tests/markdown-v2-builders.test.mjs`.
   - [ ] Added formatting and plain-text fallback tests in `tests/format.test.mjs` and `tests/plaintext-fallback.test.mjs`.
   - [ ] Updated golden corpus assertions in `tests/golden-corpus.test.mjs`.
   - [ ] Ran `npm run typecheck` and `npm test` cleanly.

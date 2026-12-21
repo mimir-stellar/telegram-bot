@@ -363,7 +363,7 @@ function registerUnknownCommandFallback(
     const chatId = ctx.chat.id;
     if (!canSendHint(chatId)) return;
 
-    const reply = unknownCommandReply(cmdName, closestCommand(cmdName, knownCommandNames));
+    const reply = unknownCommandReply(cmdName, closestCommand(cmdName, knownCommandNames), config.locale);
     try {
       await ctx.reply(reply);
       recordHint(chatId);

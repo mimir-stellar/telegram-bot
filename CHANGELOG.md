@@ -1,5 +1,7 @@
 # Changelog
 
+**Internal import migration:** The `src/stellar/archive-coverage.ts` and `src/utils/markdown.ts` shims were removed. Import archive directory adapters from `src/stellar/archive.ts`, scan coverage and report helpers from `src/stellar/scan-jsonl.ts`, and `escapeMd` from `src/notifications/format.ts`.
+
 All notable changes to this project are documented here.
 
 ## [Unreleased]
@@ -9,7 +11,7 @@ All notable changes to this project are documented here.
 **Archive coverage comparison**
 
 - `compareLedgerCoverage(first, second, options?)` in
-  `src/stellar/scan-jsonl.ts` (re-exported by `src/stellar/archive-coverage.ts`)
+  `src/stellar/scan-jsonl.ts`
   compares two ledger captures and reports missing and overlapping ledger spans
   with stable per-side event counts, per-ledger count drift and spans present
   only in the second capture.
@@ -178,6 +180,13 @@ All notable changes to this project are documented here.
   to support the new validated flags.
 - `SEND_SPACING_MS` in `poller.ts` (previously a module-level constant) is replaced by
   `config.interSendDelayMs` so the value is configurable without a code change.
+- `sanitizeShareLink()` in `src/notifications/app-links.ts` now matches private
+  query keys case-insensitively, so `Invite`, `TOKEN`, `Signature` and other case
+  variants are dropped (and the fragment with them) like their lowercase forms.
+  Previously they passed through unchanged. Every other key is still kept
+  verbatim with its original spelling; the redundant public/neutral key sets are
+  removed so the keep rule ("not private → kept") is explicit. Covered by
+  `tests/app-links.test.mjs`.
 
 ### Tests
 

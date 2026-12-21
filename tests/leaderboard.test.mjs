@@ -5,6 +5,8 @@ import { buildLeaderboard } from "../dist/stellar/leaderboard.js";
 import { leaderboardMessage } from "../dist/notifications/leaderboard.js";
 import { formatUsdc, shortAddress } from "../dist/stellar/decode.js";
 
+let nextEventId = 0;
+
 function makeEvent(payload, overrides = {}) {
   return {
     source: "market",
@@ -13,7 +15,7 @@ function makeEvent(payload, overrides = {}) {
     ledger: 1000,
     txHash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     at: 1700000000,
-    eventId: "1000-0",
+    eventId: `1000-${nextEventId++}`,
     eventType: "contract",
     transactionIndex: 0,
     operationIndex: 0,
@@ -87,6 +89,44 @@ test("aggregates multiple events per challenger summing stake and net as bigint 
   assert.equal(rows[1].net, 10_000_000n);
   assert.equal(rows[1].stake, 50_000_000n);
   assert.equal(rows[1].wins, 1);
+});
+
+test("ignores repeated challenger_paid events with the same canonical event key", () => {
+  const alice = "GALICEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+  const original = challengerPaidEvent(alice, 10_000_000n, 15_000_000n);
+  const duplicate = {
+    ...original,
+    payload: { ...original.payload },
+  };
+
+  const rows = buildLeaderboard([original, duplicate]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].stake, 10_000_000n);
+  assert.equal(rows[0].net, 15_000_000n);
+  assert.equal(rows[0].wins, 1);
+});
+
+test("counts each challenger_paid event when no canonical event key is available", () => {
+  const alice = "GALICEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+  const payload = {
+    name: "challenger_paid",
+    claimId: 42,
+    challenger: alice,
+    stake: 10_000_000n,
+    gross: 15_000_000n,
+    fee: 0n,
+    net: 15_000_000n,
+  };
+  const events = [
+    makeEvent(payload, { eventId: "", txHash: "" }),
+    makeEvent({ ...payload }, { eventId: "", txHash: "" }),
+  ];
+
+  const rows = buildLeaderboard(events);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].stake, 20_000_000n);
+  assert.equal(rows[0].net, 30_000_000n);
+  assert.equal(rows[0].wins, 2);
 });
 
 test("breaks ties deterministically by address", () => {
@@ -181,4 +221,49 @@ test("leaderboardMessage formats rows using shortAddress and formatUsdc", () => 
   // Contains win counts
   assert.match(message, /2 wins/);
   assert.match(message, /1 win/);
+});
+
+test("filters leaderboard rows by contract id without mixing markets", () => {
+  const alice = "GALICEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+  const bob = "GBOBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+  const marketA = "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+  const marketB = "CBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+
+  const events = [
+    { ...challengerPaidEvent(alice, 10_000_000n, 5_000_000n), contractId: marketA },
+    { ...challengerPaidEvent(bob, 20_000_000n, 8_000_000n), contractId: marketB },
+    { ...challengerPaidEvent(alice, 5_000_000n, 2_000_000n), contractId: marketB },
+  ];
+
+  const rowsA = buildLeaderboard(events, { contractId: marketA });
+  assert.deepEqual(rowsA, [
+    { challenger: alice, address: alice, stake: 10_000_000n, net: 5_000_000n, wins: 1 },
+  ]);
+
+  const rowsB = buildLeaderboard(events, { contractId: marketB });
+  assert.deepEqual(rowsB, [
+    { challenger: bob, address: bob, stake: 20_000_000n, net: 8_000_000n, wins: 1 },
+    { challenger: alice, address: alice, stake: 5_000_000n, net: 2_000_000n, wins: 1 },
+  ]);
+});
+
+test("contract filter keeps unfiltered default and handles empty/unknown contract ids", () => {
+  const alice = "GALICEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+  const marketA = "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+  const events = [
+    { ...challengerPaidEvent(alice, 10_000_000n, 5_000_000n), contractId: marketA },
+    { ...challengerPaidEvent(alice, 5_000_000n, 1_000_000n), contractId: "COTHER" },
+  ];
+
+  const unfiltered = buildLeaderboard(events);
+  assert.deepEqual(unfiltered, [
+    { challenger: alice, address: alice, stake: 15_000_000n, net: 6_000_000n, wins: 2 },
+  ]);
+
+  const blankFilter = buildLeaderboard(events, { contractId: "   " });
+  assert.deepEqual(blankFilter, unfiltered);
+
+  const noMatch = buildLeaderboard(events, { contractId: "CNOPE" });
+  assert.deepEqual(noMatch, []);
 });
