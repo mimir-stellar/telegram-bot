@@ -40,6 +40,7 @@ The `.env.example` file contains the base configuration. The bot uses strict env
 - `CONSECUTIVE_FAILURE_EXIT_THRESHOLD`: Number of consecutive poll cycles in which every RPC target fails before the process flushes its cursor and exits with `EXIT_RPC_PERSISTENT` (code `3`). Defaults to `5`; must be a positive integer. Any successful target scan resets the count.
 - `START_LOOKBACK_LEDGERS`: On a cold start (no cursor file), the number of recent ledgers to check for events. Defaults to 60. Limits unbounded backfilling.
 - `CURSOR_FILE`: Path to a persistent JSON file where the bot stores its last-seen ledger cursor.
+- `FOLLOW_FILE`: Optional path to the persistent JSON follow store. When set, `/follow`, `/unfollow`, `/follows`, and follow-store imports are serialized per path and persisted with asynchronous temp-file-then-rename writes so file I/O does not block the event loop.
 - `ACKNOWLEDGE_CURSOR_REPLAY`: Explicitly allow starting the bot when a rollback to an older cursor backup is detected. Defaults to `false` (halts startup to prevent unintended duplicate notifications).
 - `MAX_NOTIFICATIONS_PER_CYCLE`: Operational safeguard. The maximum number of notifications to dispatch in a single poll cycle. Defaults to 20. Prevents Telegram rate limiting if a massive burst of events occurs on-chain. Additional events are skipped (logged), but the cursor advances.
 

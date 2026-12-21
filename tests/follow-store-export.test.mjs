@@ -67,7 +67,7 @@ test("exportChat returns a versioned object with the correct chatId and refs", a
     await store.follow("chat:1", "market:abc");
     await store.follow("chat:1", "squad:q1");
 
-    const exp = store.exportChat("chat:1");
+    const exp = await store.exportChat("chat:1");
 
     assert.equal(exp.version, EXPORT_VERSION);
     assert.equal(exp.chatId, "chat:1");
@@ -78,7 +78,7 @@ test("exportChat returns a versioned object with the correct chatId and refs", a
 test("exportChat of an unknown chat returns an empty refs array", async () => {
   await withTempDir(async (dir) => {
     const store = storeAt(dir);
-    const exp = store.exportChat("chat:nobody");
+    const exp = await store.exportChat("chat:nobody");
     assert.equal(exp.version, EXPORT_VERSION);
     assert.equal(exp.chatId, "chat:nobody");
     assert.deepEqual(exp.refs, []);
@@ -92,7 +92,7 @@ test("exportChat only contains the target chat's refs", async () => {
     await store.follow("chat:2", "market:b");
     await store.follow("chat:2", "squad:c");
 
-    const exp = store.exportChat("chat:1");
+    const exp = await store.exportChat("chat:1");
     assert.deepEqual(exp.refs, ["market:a"]);
     assert.ok(!JSON.stringify(exp).includes("market:b"), "must not include chat:2 data");
   });
@@ -112,7 +112,7 @@ test("importChat restores the follows and returns the ref count", async () => {
     const store = storeAt(dir);
     await store.follow("chat:1", "market:old");
 
-    const count = store.importChat("chat:1", {
+    const count = await store.importChat("chat:1", {
       version: 1,
       chatId: "chat:1",
       refs: ["market:new1", "squad:new2"],
@@ -130,10 +130,10 @@ test("round-trip: exportChat then importChat reproduces the same list", async ()
     await src.follow("chat:1", "squad:q1");
     await src.follow("chat:1", "market:xyz");
 
-    const exp = src.exportChat("chat:1");
+    const exp = await src.exportChat("chat:1");
 
     const dst = storeAt(dir, "b.json");
-    dst.importChat("chat:1", exp);
+    await dst.importChat("chat:1", exp);
 
     assert.deepEqual(await dst.list("chat:1"), ["market:abc", "squad:q1", "market:xyz"]);
   });
@@ -251,7 +251,7 @@ test("importChat throws when total exceeds maxTotal (other chats count)", async 
     await store.follow("chat:2", "market:b"); // 2 total already
 
     // chat:1 currently has 0 follows; importing 2 would bring total to 4 > 3.
-    assert.throws(
+    await assert.rejects(
       () =>
         store.importChat("chat:1", {
           version: 1,
@@ -275,7 +275,7 @@ test("importChat replaces existing follows rather than merging", async () => {
     await store.follow("chat:1", "market:old1");
     await store.follow("chat:1", "market:old2");
 
-    store.importChat("chat:1", {
+    await store.importChat("chat:1", {
       version: 1,
       chatId: "chat:1",
       refs: ["squad:new"],
@@ -291,7 +291,7 @@ test("importChat with empty refs clears the target chat", async () => {
     await store.follow("chat:1", "market:a");
     await store.follow("chat:1", "market:b");
 
-    const count = store.importChat("chat:1", { version: 1, chatId: "chat:1", refs: [] });
+    const count = await store.importChat("chat:1", { version: 1, chatId: "chat:1", refs: [] });
 
     assert.equal(count, 0);
     assert.deepEqual(await store.list("chat:1"), []);
@@ -302,7 +302,7 @@ test("importChat silently deduplicates repeated refs in the export", async () =>
   await withTempDir(async (dir) => {
     const store = storeAt(dir);
 
-    const count = store.importChat("chat:1", {
+    const count = await store.importChat("chat:1", {
       version: 1,
       chatId: "chat:1",
       refs: ["market:a", "market:a", "squad:b", "market:a"],
@@ -322,7 +322,7 @@ test("importChat does not modify other chats", async () => {
     await store.follow("chat:2", "market:c2");
     await store.follow("chat:3", "squad:c3");
 
-    store.importChat("chat:1", {
+    await store.importChat("chat:1", {
       version: 1,
       chatId: "chat:1",
       refs: ["squad:new"],

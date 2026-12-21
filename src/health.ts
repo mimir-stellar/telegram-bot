@@ -271,8 +271,10 @@ function iso(ms: number | null): string | null {
  * Prevents timing attacks that could reveal the token.
  */
 function constantTimeEquals(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+  const aBytes = Buffer.from(a, "utf8");
+  const bBytes = Buffer.from(b, "utf8");
+  if (aBytes.length !== bBytes.length) return false;
+  return crypto.timingSafeEqual(aBytes, bBytes);
 }
 
 /**

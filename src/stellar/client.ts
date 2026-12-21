@@ -12,7 +12,7 @@
  * (retained floor, chain tip) are checked before a request is spent on them.
  */
 
-import { rpc } from "@stellar/stellar-sdk";
+import { rpc, StrKey } from "@stellar/stellar-sdk";
 
 import type { StellarConfig } from "../config.js";
 import {
@@ -226,10 +226,31 @@ export function txExplorerUrl(config: StellarConfig, txHash: string): string {
   return `${explorerBase(config)}/${network}/tx/${explorerPart(hash)}`;
 }
 
-/** Explorer link for a classic / contract account. */
+/** Muxed account (SEP-23) strkey shape: M + 68 base32 characters (69 chars). */
+const MUXED_ACCOUNT_RE = /^M[A-Z2-7]{68}$/;
+
+/**
+ * True when `id` is a well-formed muxed `M…` address: the 69-character shape
+ * plus the strkey version byte, CRC16 checksum and zero padding bit, so a
+ * mistyped or truncated muxed address never becomes a link.
+ */
+function isMuxedAccountId(id: string): boolean {
+  if (!MUXED_ACCOUNT_RE.test(id)) return false;
+  try {
+    return StrKey.isValidMed25519PublicKey(id);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Explorer link for a classic (`G…`), contract (`C…`) or muxed (`M…`) account.
+ * Returns `""` for anything else, including malformed muxed addresses.
+ */
 export function accountExplorerUrl(config: StellarConfig, address: string): string {
   const id = address.trim();
-  if (!id || !/^[GC][A-Z2-7]{55}$/.test(id)) return "";
+  if (!id) return "";
+  if (!/^[GC][A-Z2-7]{55}$/.test(id) && !isMuxedAccountId(id)) return "";
   const network = explorerNetworkSegment(config);
   return `${explorerBase(config)}/${network}/account/${explorerPart(id)}`;
 }

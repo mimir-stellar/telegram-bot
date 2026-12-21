@@ -71,6 +71,23 @@ test("displayUsdc: negative amounts", () => {
   assert.strictEqual(displayUsdc(-1000n * UNIT), "-1,000");
 });
 
+test("displayUsdc: negative sub-cent amounts drop sign when truncated to zero", () => {
+  // -0.0000001 and -0.0099999 truncate to 0 at default maxDecimals (2)
+  assert.strictEqual(displayUsdc("-1"), "0");
+  assert.strictEqual(displayUsdc(-1n), "0");
+  assert.strictEqual(displayUsdc("-99999"), "0");
+  // minDecimals pads zeros without restoring the negative sign
+  assert.strictEqual(displayUsdc("-1", { minDecimals: 2 }), "0.00");
+  assert.strictEqual(displayUsdc("-99999", { minDecimals: 2 }), "0.00");
+  // truncating to 0 decimals drops sign only when integer part is 0
+  assert.strictEqual(displayUsdc("-5000000", { maxDecimals: 0 }), "0");
+  assert.strictEqual(displayUsdc("-10000000", { maxDecimals: 0 }), "-1");
+  // boundary: non-zero truncated values keep the negative sign
+  assert.strictEqual(displayUsdc("-100000"), "-0.01");
+  assert.strictEqual(displayUsdc("-100000", { maxDecimals: 1 }), "0");
+  assert.strictEqual(displayUsdc("-1", { maxDecimals: 7 }), "-0.0000001");
+});
+
 test("displayUsdc: validates options", () => {
   assert.throws(() => displayUsdc("0", { minDecimals: 3, maxDecimals: 2 }));
   assert.throws(() => displayUsdc("0", { maxDecimals: 8 }));
@@ -98,4 +115,5 @@ test("displayUsdcMarkdownV2: combines formatting and escaping", () => {
   assert.strictEqual(displayUsdcMarkdownV2("123450000", { maxDecimals: 7 }), "12\\.345");
   assert.strictEqual(displayUsdcMarkdownV2(1000n * UNIT), "1,000");
   assert.strictEqual(displayUsdcMarkdownV2("-123450000", { maxDecimals: 7 }), "\\-12\\.345");
+  assert.strictEqual(displayUsdcMarkdownV2("-1"), "0");
 });

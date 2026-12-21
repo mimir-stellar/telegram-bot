@@ -3,8 +3,8 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import os from 'node:os';
 
-// The follow store (#676) is synchronous: follow() and friends return or throw
-// directly, so failures are asserted with assert.throws, not assert.rejects.
+// Mutating follow-store operations (follow, unfollow, import, touch, ...) are
+// asynchronous and serialized; argument validation still throws synchronously.
 const modulePath = new URL('../dist/subscriptions/store.js', import.meta.url);
 
 async function importStore() {
@@ -173,7 +173,7 @@ test('retains corrupt follow file bytes and throws redacted actionable error whe
     try {
       const s = createFollowStore({ filePath, now: () => ts });
       for (const op of [() => s.list('c'), () => s.followersOf('market:a')]) {
-        assert.throws(op, (e) => e.name === 'FollowStoreError' && /quarantine.*retained in place/i.test(e.message));
+        await assert.rejects(op, (e) => e.name === 'FollowStoreError' && /quarantine.*retained in place/i.test(e.message));
       }
       for (const op of [() => s.follow('c', 'market:a'), () => s.unfollow('c', 'market:a')]) {
         await assert.rejects(op, (e) => e.name === 'FollowStoreError' && /quarantine.*retained in place/i.test(e.message));
@@ -253,14 +253,14 @@ test('import deduplicates within payload and against existing follows before enf
     await store.follow('chat:1', 'market:a1');
 
     // 3 entries in payload, but market:a1 is already followed and market:a2 is duplicated -> 1 net new.
-    const res1 = store.import({
+    const res1 = await store.import({
       'chat:1': ['market:a1', 'market:a2', 'market:a2'],
     });
     assert.deepStrictEqual(res1, { added: 1, skipped: 2 });
     assert.deepStrictEqual(await store.list('chat:1'), ['market:a1', 'market:a2']);
 
     // StoreFile payload format also supported and deduplicated before total cap check.
-    const res2 = store.import({
+    const res2 = await store.import({
       version: 1,
       follows: {
         'chat:2': ['squad:s1', 'squad:s1'],
@@ -283,14 +283,14 @@ test('import rejects limit violations and malformed inputs atomically without pa
     await store.follow('chat:1', 'market:a1');
 
     // Per-chat cap exceeded even after deduplication.
-    assert.throws(
+    await assert.rejects(
       () => store.import({ 'chat:1': ['market:a2', 'market:a2', 'market:a3'] }),
       /per-chat follow limit reached \(2\)/,
     );
     assert.deepStrictEqual(await store.list('chat:1'), ['market:a1']);
 
     // Total cap exceeded across multiple chats; chat:2 must not be partially persisted.
-    assert.throws(
+    await assert.rejects(
       () =>
         store.import({
           'chat:2': ['market:b1', 'market:b2'],
@@ -302,7 +302,7 @@ test('import rejects limit violations and malformed inputs atomically without pa
     assert.deepStrictEqual(await store.list('chat:3'), []);
 
     // Malformed ref in a later chat aborts the entire import.
-    assert.throws(
+    await assert.rejects(
       () =>
         store.import({
           'chat:2': ['market:b1'],

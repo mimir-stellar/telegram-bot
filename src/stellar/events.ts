@@ -35,12 +35,11 @@
  * cycle to re-derive its position from a ledger number and re-notify.
  */
 
-import { existsSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 import type { rpc } from "@stellar/stellar-sdk";
 
-import { readAuditFile, renderAuditReport, summarizeAudit } from "../audit.js";
+import { listAuditFiles, readAuditFile, renderAuditReport, summarizeAudit } from "../audit.js";
 import { DEFAULT_DEDUP_WINDOW, EventDedupWindow, eventKey } from "../dedup.js";
 import { loadStellarConfig, networkLabel } from "../config.js";
 import {
@@ -612,7 +611,8 @@ export async function runAuditCli(): Promise<void> {
   const file = flag("file") ?? "./data/audit.jsonl";
   const tail = Math.max(0, Number(flag("tail") ?? 10));
 
-  if (!existsSync(file)) {
+  const auditFiles = await listAuditFiles(file);
+  if (auditFiles.length === 0) {
     console.log(`No audit log at ${file} — nothing recorded yet (or AUDIT_FILE points elsewhere).`);
     return;
   }

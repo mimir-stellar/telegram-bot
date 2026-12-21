@@ -275,6 +275,28 @@ test("malformed Authorization header returns 401", async () => {
   }
 });
 
+test("non-ASCII bearer token mismatch with different UTF-8 byte length returns 401", async () => {
+  const config = baseConfig({
+    healthPort: 18798,
+    healthAuthToken: "a",
+  });
+  const server = startHealthServer({
+    config,
+    status: () => baseStatus(),
+    now: () => 5_500,
+  });
+  assert.ok(server.url);
+
+  try {
+    const res = await fetch(`${server.url}/health`, {
+      headers: { Authorization: `Bearer ${"\u00e9"}` },
+    });
+    await assertBoundedUnauthorized(res);
+  } finally {
+    await server.close();
+  }
+});
+
 test("oversized Authorization headers get the same bounded 401", async () => {
   const oversizedToken = "a".repeat(MAX_AUTH_HEADER_BYTES);
   const config = baseConfig({

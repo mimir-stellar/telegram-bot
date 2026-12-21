@@ -395,6 +395,10 @@ export interface BotConfig extends StellarConfig {
   featureFlags: NotificationFeatureFlags;
   /** Append-only JSONL audit trail (see src/audit.ts). Empty disables it. */
   auditFile: string;
+  /** Maximum byte size of the active audit JSONL file before rotating. `0` disables rotation. */
+  auditFileMaxBytes: number;
+  /** Maximum number of rotated audit archive generations retained (`<file>.1` .. `<file>.N`). */
+  auditFileMaxGenerations: number;
   /**
    * Number of recent event ids retained per contract to suppress redelivery
    * across overlapping pages, resumed cursors, and restarts. `0` disables it.
@@ -566,6 +570,8 @@ const DEFAULTS = {
   interSendDelayMs: 1_500,
   csvOutputFile: "./data/scanner_output.csv",
   auditFile: "./data/audit.jsonl",
+  auditFileMaxBytes: 1_048_576,
+  auditFileMaxGenerations: 5,
   dedupWindow: 256,
   deadLetterFile: "./data/dead-letter.json",
   deadLetterMax: 100,
@@ -613,6 +619,11 @@ const DEFAULTS = {
 function defaultHealthPort(): number {
   return fallbackHealthPort(process.env.PORT);
 }
+
+/** Plain base-10 integer spelling (rejects hex, octal, binary, exponents, `+`, decimals). */
+const PLAIN_DECIMAL_INT_RE = /^-?\d+$/;
+const UNSIGNED_DECIMAL_INT_RE = /^\d+$/;
+const MAX_TCP_PORT = 65_535;
 
 /** Strkey for a contract: `C` + 55 base32 characters. */
 const CONTRACT_ID_RE = /^C[A-Z2-7]{55}$/;
@@ -858,16 +869,24 @@ function collector(profile: Record<string, string>) {
       return value;
     },
 
-    int(name: string, fallback: number, min: number): number {
+    int(name: string, fallback: number, min: number, max?: number): number {
       const raw = read(name);
       if (raw === undefined) return fallback;
+      if (!PLAIN_DECIMAL_INT_RE.test(raw)) {
+        problems.push(`${name} must be an integer (plain decimal digits); got "${raw}"`);
+        return fallback;
+      }
       const parsed = Number(raw);
-      if (!Number.isFinite(parsed) || !Number.isInteger(parsed)) {
-        problems.push(`${name} must be an integer; got "${raw}"`);
+      if (!Number.isSafeInteger(parsed)) {
+        problems.push(`${name} must be an integer within safe integer range; got "${raw}"`);
         return fallback;
       }
       if (parsed < min) {
         problems.push(`${name} must be >= ${min}; got ${parsed}`);
+        return fallback;
+      }
+      if (max !== undefined && parsed > max) {
+        problems.push(`${name} must be <= ${max}; got ${parsed}`);
         return fallback;
       }
       return parsed;
@@ -909,9 +928,13 @@ function collector(profile: Record<string, string>) {
     optionalPositiveInt(name: string): number | undefined {
       const raw = read(name);
       if (raw === undefined) return undefined;
+      if (!UNSIGNED_DECIMAL_INT_RE.test(raw)) {
+        problems.push(`${name} must be a positive integer (plain decimal digits); got "${raw}"`);
+        return undefined;
+      }
       const parsed = Number(raw);
-      if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed <= 0) {
-        problems.push(`${name} must be a positive integer; got "${raw}"`);
+      if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+        problems.push(`${name} must be a positive integer within safe integer range; got "${raw}"`);
         return undefined;
       }
       return parsed;
@@ -920,13 +943,15 @@ function collector(profile: Record<string, string>) {
     optionalPort(name: string): number | null {
       const raw = read(name);
       if (raw === undefined) return null;
-      const parsed = Number(raw);
-      if (!Number.isFinite(parsed) || !Number.isInteger(parsed)) {
-        problems.push(`${name} must be an integer port number (1–65535); got "${raw}"`);
+      if (!UNSIGNED_DECIMAL_INT_RE.test(raw)) {
+        problems.push(
+          `${name} must be an integer port number (1–${MAX_TCP_PORT}, plain decimal digits); got "${raw}"`,
+        );
         return null;
       }
-      if (parsed < 1 || parsed > 65_535) {
-        problems.push(`${name} must be between 1 and 65535; got ${parsed}`);
+      const parsed = Number(raw);
+      if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > MAX_TCP_PORT) {
+        problems.push(`${name} must be between 1 and ${MAX_TCP_PORT}; got ${raw}`);
         return null;
       }
       return parsed;
@@ -1311,6 +1336,8 @@ export function loadConfig(): BotConfig {
     featureFlags: featureFlagsParsed.flags,
     // Resolved like the cursor file: relative paths anchor to the process cwd.
     auditFile: path.resolve(process.cwd(), read("AUDIT_FILE") ?? DEFAULTS.auditFile),
+    auditFileMaxBytes: c.int("AUDIT_FILE_MAX_BYTES", DEFAULTS.auditFileMaxBytes, 0),
+    auditFileMaxGenerations: c.int("AUDIT_FILE_MAX_GENERATIONS", DEFAULTS.auditFileMaxGenerations, 0),
     // 0 is the documented escape hatch: no redelivery suppression.
     dedupWindow: c.int("EVENT_DEDUP_WINDOW", DEFAULTS.dedupWindow, 0),
     // Resolved like the cursor file: relative paths anchor to the cwd.
@@ -1681,6 +1708,8 @@ export const CONFIG_KEYS: readonly ConfigKeySpec[] = [
   { key: "NOTIFY_SQUAD", secret: false, hasBuiltInDefault: true },
   { key: "SILENT_EVENTS", secret: false, hasBuiltInDefault: true },
   { key: "AUDIT_FILE", secret: false, hasBuiltInDefault: true },
+  { key: "AUDIT_FILE_MAX_BYTES", secret: false, hasBuiltInDefault: true },
+  { key: "AUDIT_FILE_MAX_GENERATIONS", secret: false, hasBuiltInDefault: true },
   { key: "SEND_JOURNAL_FILE", secret: false, hasBuiltInDefault: true },
   { key: "EVENT_DEDUP_WINDOW", secret: false, hasBuiltInDefault: true },
   { key: "DEAD_LETTER_FILE", secret: false, hasBuiltInDefault: true },

@@ -487,9 +487,12 @@ async function main(): Promise<void> {
     })();
   };
 
-  persistentRpcShutdown = () =>
-    shutdown("persistent RPC failure threshold reached", EXIT_RPC_PERSISTENT);
-  if (persistentRpcShutdownPending) persistentRpcShutdown();
+  // The poller installed minimal SIGINT/SIGTERM handlers as soon as it held
+  // the instance lock, so a signal arriving during startup (before this point)
+  // releases the lock instead of leaving the file behind. Now that the full
+  // drain path is wired, detach those early handlers so a signal runs the
+  // graceful shutdown instead.
+  poller.detachEarlySignalHandlers();
 
   process.on("SIGINT", () => shutdown("SIGINT"));
   process.on("SIGTERM", () => shutdown("SIGTERM"));
