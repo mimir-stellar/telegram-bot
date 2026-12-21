@@ -43,10 +43,18 @@ const DETECTORS: readonly DetectorRule[] = [
   },
 ];
 
-/** Mask a matched value, keeping only a short prefix/suffix for triage. */
+/**
+ * Mask a matched value, keeping only a short prefix/suffix for triage.
+ *
+ * The visible width scales with the value length (one character per side for
+ * every eight characters, capped at four) so a short identifier such as a
+ * 13-digit chat id never reveals most of its digits, while long tokens keep
+ * the familiar four-character prefix/suffix.
+ */
 export function maskSecret(value: string): string {
   if (value.length <= 8) return "[masked]";
-  return `${value.slice(0, 4)}…${value.slice(-4)}`;
+  const visible = Math.min(4, Math.floor(value.length / 8));
+  return `${value.slice(0, visible)}…${value.slice(-visible)}`;
 }
 
 /**
