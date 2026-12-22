@@ -202,6 +202,16 @@ All notable changes to this project are documented here.
   verbatim with its original spelling; the redundant public/neutral key sets are
   removed so the keep rule ("not private → kept") is explicit. Covered by
   `tests/app-links.test.mjs`.
+- `highlightLevel()` in `src/notifications/highlights.ts` now rejects highlight
+  thresholds where `huge` is below `large` (after defaults are applied) with
+  `InvalidHighlightThresholdsError`, instead of silently swapping their
+  precedence. The new `validateHighlightThresholds()` runs the same check. A
+  threshold `<= 0` still turns that level off, equal thresholds still classify
+  as `huge`, and defaults are unchanged. For affected stake/deposit events,
+  `formatEvent()` (MarkdownV2) renders its existing fallback message and
+  `formatPlainTextEvent()` its minimal line, as they do for an invalid marker;
+  the HTML formatter does not use highlights and is unaffected. Covered by
+  `tests/highlights.test.mjs`.
 - The production Docker image (`runner` stage) now starts with
   `CMD ["node", "dist/index.js"]` instead of `CMD ["npm", "start"]`, so node is
   PID 1 and `SIGTERM` from `docker stop` or an orchestrator reaches the graceful

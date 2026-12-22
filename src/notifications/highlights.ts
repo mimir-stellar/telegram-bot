@@ -32,6 +32,13 @@ export interface HighlightMarkers {
   huge?: string;
 }
 
+/**
+ * Highlight thresholds in USDC base units. A missing value falls back to its
+ * default, and a value `<= 0n` turns that level off. When both levels are on,
+ * `huge` must be greater than or equal to `large`; equal values classify as
+ * `huge`. Out-of-order thresholds are rejected with
+ * {@link InvalidHighlightThresholdsError}.
+ */
 export interface HighlightThresholds {
   large?: bigint;
   huge?: bigint;
@@ -59,6 +66,37 @@ export function validateMarker(marker: string): void {
   if (MDV2_RESERVED.test(marker)) {
     throw new InvalidMarkerError(
       `Marker "${marker}" contains MarkdownV2 reserved characters`,
+    );
+  }
+}
+
+/** Error thrown when the `huge` highlight threshold is below `large`. */
+export class InvalidHighlightThresholdsError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "InvalidHighlightThresholdsError";
+  }
+}
+
+/**
+ * Validates that the effective thresholds (after defaults) are in order.
+ * Throws only when both levels are on and `huge` is below `large`.
+ */
+export function validateHighlightThresholds(thresholds?: HighlightThresholds): void {
+  assertThresholdOrder(resolveThresholds(thresholds));
+}
+
+function resolveThresholds(thresholds?: HighlightThresholds): { large: bigint; huge: bigint } {
+  return {
+    large: thresholds?.large ?? DEFAULT_LARGE_THRESHOLD,
+    huge: thresholds?.huge ?? DEFAULT_HUGE_THRESHOLD,
+  };
+}
+
+function assertThresholdOrder({ large, huge }: { large: bigint; huge: bigint }): void {
+  if (large > 0n && huge > 0n && huge < large) {
+    throw new InvalidHighlightThresholdsError(
+      `Highlight thresholds are out of order: huge (${huge}) must be greater than or equal to large (${large})`,
     );
   }
 }
@@ -103,6 +141,8 @@ function extractAmount(event: unknown): bigint | null {
  *
  * Returns 'none', 'large' or 'huge'.
  * Events other than `claim_challenged` and `deposited` always return 'none'.
+ * For a positive stake or deposit, throws {@link InvalidHighlightThresholdsError}
+ * when the thresholds are out of order (see {@link HighlightThresholds}).
  */
 export function highlightLevel(
   event: DecodedEvent | unknown,
@@ -111,16 +151,12 @@ export function highlightLevel(
   const amount = extractAmount(event);
   if (amount === null || amount <= 0n) return "none";
 
-  const large = thresholds?.large ?? DEFAULT_LARGE_THRESHOLD;
-  const huge = thresholds?.huge ?? DEFAULT_HUGE_THRESHOLD;
+  const resolved = resolveThresholds(thresholds);
+  assertThresholdOrder(resolved);
+  const { large, huge } = resolved;
 
-  if (huge >= large) {
-    if (huge > 0n && amount >= huge) return "huge";
-    if (large > 0n && amount >= large) return "large";
-  } else {
-    if (large > 0n && amount >= large) return "large";
-    if (huge > 0n && amount >= huge) return "huge";
-  }
+  if (huge > 0n && amount >= huge) return "huge";
+  if (large > 0n && amount >= large) return "large";
   return "none";
 }
 

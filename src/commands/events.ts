@@ -169,7 +169,10 @@ export function toCanonicalEventSummary(event: DecodedEvent): CanonicalEventSumm
  */
 export class RecentEventStore {
   readonly maxEntries: number;
-  private readonly entries = new Map<string, CanonicalEventSummary>();
+  private readonly entries = new Map<string, {
+    summary: CanonicalEventSummary;
+    claim?: DecodedEvent;
+  }>();
 
   constructor(maxEntries: number = DEFAULT_MAX_RETAINED_EVENTS) {
     this.maxEntries = Number.isFinite(maxEntries)
@@ -185,12 +188,14 @@ export class RecentEventStore {
   record(events: readonly DecodedEvent[]): void {
     if (this.maxEntries === 0 || !events || events.length === 0) return;
     for (const event of events) {
-      this.recordSummary(toCanonicalEventSummary(event));
+      // Keep only claim events for timeline rendering. Never parse IDs out of display text.
+      const claim = event.source === "market" && "claimId" in event.payload ? event : undefined;
+      this.recordSummary(toCanonicalEventSummary(event), claim);
     }
   }
 
   /** Record a single pre-built canonical event summary. */
-  recordSummary(summary: CanonicalEventSummary): void {
+  recordSummary(summary: CanonicalEventSummary, claim?: DecodedEvent): void {
     if (this.maxEntries === 0) return;
     if (this.entries.has(summary.id)) {
       this.entries.delete(summary.id);
@@ -200,14 +205,19 @@ export class RecentEventStore {
         this.entries.delete(oldest);
       }
     }
-    this.entries.set(summary.id, summary);
+    this.entries.set(summary.id, { summary, claim });
+  }
+
+  /** Claim lookups share the summary store's deduplication, eviction and reset. */
+  claimEvents(): readonly DecodedEvent[] {
+    return [...this.entries.values()].flatMap(({ claim }) => claim ?? []);
   }
 
   /** Return retained summaries ordered newest-first (descending by ledger). */
   list(): readonly CanonicalEventSummary[] {
     // Map iterates oldest-inserted to newest-inserted; reverse so recency
     // breaks ledger ties newest-first.
-    const reversed = [...this.entries.values()].reverse();
+    const reversed = [...this.entries.values()].map(({ summary }) => summary).reverse();
     return reversed.sort((a, b) => b.ledger - a.ledger || b.at - a.at);
   }
 
