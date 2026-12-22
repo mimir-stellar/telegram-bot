@@ -12,7 +12,13 @@ import {
   diffScans,
   formatDiffs,
   formatDiffsJson,
+  streamDiffJsonlStreams,
 } from "../dist/scan-diff-cli.js";
+import { eventKey } from "../dist/dedup.js";
+import {
+  ScanDiffMemoryLimitError,
+  ScanDiffRecordError,
+} from "../dist/stellar/jsonl-stream.js";
 import { validate } from "./helpers/json-schema-lite.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -291,4 +297,208 @@ test("npm run scan-diff -- a.json b.json --json prints JSON", async () => {
     assert.equal(res.status, 1);
     assert.equal(res.stdout, formatDiffsJson(diffScans(JSON_BEFORE, JSON_AFTER), { before, after }));
   });
+});
+
+async function* chunksOf(text, chunkSize = 32) {
+  const buf = Buffer.from(text, "utf8");
+  for (let i = 0; i < buf.length; i += chunkSize) {
+    yield buf.subarray(i, i + chunkSize);
+  }
+}
+
+test("scan-diff streams JSONL archives keyed by canonical eventKey (eventId + v2 composite) with --json", async () => {
+  const compositeBefore = {
+    type: "event",
+    source: "market",
+    contractId: "CMARKET",
+    version: "v1",
+    ledger: 102,
+    txHash: "tx-composite",
+    transactionIndex: 0,
+    operationIndex: 1,
+    topic: ["market", "settled"],
+    eventType: "market_settled",
+    payload: { totalPaid: "100" },
+  };
+  const compositeAfter = {
+    ...compositeBefore,
+    payload: { totalPaid: "125" },
+  };
+  const expectedCompositeKey = eventKey(compositeBefore);
+  assert.ok(expectedCompositeKey?.startsWith("v2:102:tx-composite:"));
+
+  const beforeJsonl = [
+    JSON.stringify({ type: "schema", format: "mimir-scan-jsonl", schemaVersion: 1 }),
+    JSON.stringify({
+      type: "event",
+      source: "market",
+      contractId: "CMARKET",
+      version: "v1",
+      ledger: 100,
+      eventId: "000100-00001",
+      txHash: "tx-1",
+      eventType: "market_created",
+      payload: { title: "A" },
+    }),
+    JSON.stringify({
+      type: "event",
+      source: "market",
+      contractId: "CMARKET",
+      version: "v1",
+      ledger: 101,
+      eventId: "000101-00001",
+      txHash: "tx-2",
+      eventType: "bet_placed",
+      payload: { amount: "50" },
+    }),
+    JSON.stringify(compositeBefore),
+    JSON.stringify({ type: "summary", eventCount: 3, histogram: {} }),
+  ].join("\n") + "\n";
+
+  const afterJsonl = [
+    JSON.stringify({ type: "schema", format: "mimir-scan-jsonl", schemaVersion: 1 }),
+    JSON.stringify({
+      type: "event",
+      source: "market",
+      contractId: "CMARKET",
+      version: "v1",
+      ledger: 100,
+      eventId: "000100-00001",
+      txHash: "tx-1",
+      eventType: "market_created",
+      payload: { title: "A" },
+    }),
+    JSON.stringify(compositeAfter),
+    JSON.stringify({
+      type: "event",
+      source: "squad",
+      contractId: "CSQUAD",
+      version: "v1",
+      ledger: 103,
+      eventId: "000103-00001",
+      txHash: "tx-4",
+      eventType: "claim_opened",
+      payload: { stake: "25" },
+    }),
+    JSON.stringify({ type: "summary", eventCount: 3, histogram: {} }),
+  ].join("\n") + "\n";
+
+  await withFixtures(
+    { "before.jsonl": beforeJsonl, "after.jsonl": afterJsonl },
+    ({ "before.jsonl": before, "after.jsonl": after }) => {
+      const sameRes = runDistCli([before, before, "--json"]);
+      assert.equal(sameRes.status, 0);
+      const sameParsed = JSON.parse(sameRes.stdout);
+      assert.deepEqual(validate(scanDiffSchema, sameParsed), []);
+      assert.equal(sameParsed.schemaVersion, SCAN_DIFF_SCHEMA_VERSION);
+      assert.equal(sameParsed.mode, "jsonl");
+      assert.equal(sameParsed.diffs.length, 0);
+      assert.equal(sameParsed.summary.unchanged, 3);
+
+      const diffRes = runDistCli([before, after, "--json"]);
+      assert.equal(diffRes.status, 1);
+      assert.equal(diffRes.stderr, "");
+      const parsed = JSON.parse(diffRes.stdout);
+      assert.deepEqual(validate(scanDiffSchema, parsed), []);
+      assert.equal(parsed.schemaVersion, SCAN_DIFF_SCHEMA_VERSION);
+      assert.equal(parsed.mode, "jsonl");
+      assert.deepEqual(parsed.summary, {
+        beforeEvents: 3,
+        afterEvents: 3,
+        added: 1,
+        removed: 1,
+        changed: 1,
+        unchanged: 1,
+        peakBufferedEvents: 2,
+      });
+      assert.deepEqual(parsed.diffs, [
+        { id: "000101-00001", ledger: 101, status: "removed" },
+        {
+          id: expectedCompositeKey,
+          ledger: 102,
+          status: "changed",
+          fields: [{ field: "totalPaid", before: "100", after: "125" }],
+        },
+        { id: "000103-00001", ledger: 103, status: "added" },
+      ]);
+    },
+  );
+});
+
+test("streamDiffJsonlStreams processes 200 monotonic ledgers with tiny bounded memory cap", async () => {
+  const beforeLines = [];
+  const afterLines = [];
+  for (let ledger = 1; ledger <= 200; ledger += 1) {
+    for (let i = 0; i < 2; i += 1) {
+      const ev = {
+        type: "event",
+        ledger,
+        eventId: `${ledger}-${i}`,
+        payload: { v: ledger * 10 + i },
+      };
+      beforeLines.push(JSON.stringify(ev));
+      afterLines.push(
+        JSON.stringify(
+          ledger === 150 && i === 1 ? { ...ev, payload: { v: 999999 } } : ev,
+        ),
+      );
+    }
+  }
+
+  const result = await streamDiffJsonlStreams(
+    chunksOf(`${beforeLines.join("\n")}\n`, 128),
+    chunksOf(`${afterLines.join("\n")}\n`, 128),
+    { maxBufferedEvents: 10 },
+  );
+
+  assert.equal(result.summary.beforeEvents, 400);
+  assert.equal(result.summary.afterEvents, 400);
+  assert.equal(result.summary.changed, 1);
+  assert.equal(result.summary.unchanged, 399);
+  assert.ok(
+    result.summary.peakBufferedEvents <= 4,
+    `expected bounded peak <= 4, got ${result.summary.peakBufferedEvents}`,
+  );
+  assert.equal(result.diffs[0].id, "150-1");
+});
+
+test("scan-diff JSONL rejects buffer overflow, oversized lines, missing identity, and unsupported schema with exit 2", async () => {
+  // 1. Memory cap overflow on a single ledger exceeding maxBufferedEvents
+  const denseLines = Array.from({ length: 6 }, (_, i) =>
+    JSON.stringify({ type: "event", ledger: 50, eventId: `dense-${i}`, payload: { i } }),
+  ).join("\n") + "\n";
+
+  await assert.rejects(
+    () =>
+      streamDiffJsonlStreams(chunksOf(denseLines), chunksOf(denseLines), {
+        maxBufferedEvents: 4,
+      }),
+    ScanDiffMemoryLimitError,
+  );
+
+  // 2. Missing canonical identity (no id/eventId and no txHash+topic)
+  const noId = `${JSON.stringify({ type: "event", ledger: 10, payload: { x: 1 } })}\n`;
+  await assert.rejects(
+    () => streamDiffJsonlStreams(chunksOf(noId), chunksOf("")),
+    ScanDiffRecordError,
+  );
+
+  // 3. CLI exit code 2 for memory overflow, oversized line, and unsupported schema version
+  const badSchema = `${JSON.stringify({ type: "schema", format: "mimir-scan-jsonl", schemaVersion: 99 })}\n`;
+  await withFixtures(
+    { "dense.jsonl": denseLines, "schema99.jsonl": badSchema, "empty.jsonl": "" },
+    ({ "dense.jsonl": dense, "schema99.jsonl": s99, "empty.jsonl": empty }) => {
+      const memRes = runDistCli([dense, dense, "--max-buffered-events", "4"]);
+      assert.equal(memRes.status, 2);
+      assert.match(memRes.stderr, /max buffered events/);
+
+      const lineRes = runDistCli([dense, dense, "--max-line-bytes", "20"]);
+      assert.equal(lineRes.status, 2);
+      assert.match(lineRes.stderr, /exceeds max line size/);
+
+      const schemaRes = runDistCli([s99, empty]);
+      assert.equal(schemaRes.status, 2);
+      assert.match(schemaRes.stderr, /Unsupported|schema/i);
+    },
+  );
 });
