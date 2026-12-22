@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
@@ -155,6 +156,23 @@ test("git-ignored real-token files are out of scope", () => {
   assert.equal(isScannable("node_modules/x/index.js"), false);
   assert.equal(isScannable("dist/bot.js"), false);
   assert.equal(isScannable("package-lock.json"), false);
+});
+
+test(".gitignore ignores local env files but keeps .env.example tracked", () => {
+  const rules = readFileSync(".gitignore", "utf8")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("#"));
+  const env = rules.indexOf(".env");
+  const envStar = rules.indexOf(".env.*");
+  const example = rules.indexOf("!.env.example");
+  assert.notEqual(env, -1, ".env rule missing");
+  assert.notEqual(envStar, -1, ".env.* rule missing");
+  assert.notEqual(example, -1, "!.env.example exception missing");
+  // Order matters: the exception only re-includes .env.example when it
+  // comes after the .env.* rule that would otherwise ignore it.
+  assert.ok(env < envStar, ".env should come before .env.*");
+  assert.ok(example > envStar, "!.env.example must come after .env.*");
 });
 
 test(".env.example IS scanned but its placeholders are clean", async () => {

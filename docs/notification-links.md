@@ -20,9 +20,17 @@ clickable link through one shared policy in
 - contains no whitespace, control, bidi-override or zero-width characters,
 - is at most `MAX_LINK_LENGTH` (2048) characters.
 
-`STELLAR_EXPLORER_BASE_URL` still accepts `http://` at config load (for local
-explorers), but an `http:` explorer produces no clickable link: notifications
-show the inert `tx` label instead.
+`STELLAR_EXPLORER_BASE_URL` and `MIMIR_APP_URL` are validated at config load
+with the same policy, so a value the renderers would never link fails fast
+instead of silently dropping links. Both must be `https:` URLs without
+userinfo, unsafe characters, or excessive length. `MIMIR_APP_URL` remains
+optional. The `mock` profile is the only exception: it also accepts a loopback
+`http:` URL (`127.0.0.1`, `localhost`, `::1`). A non-loopback `http:` URL, or a
+loopback `http:` URL outside the mock profile, is rejected at startup.
+
+Hand-built config objects bypass load-time validation. If their base URL fails
+the policy (for example `http:` or `javascript:`), notifications render the
+inert `tx` label instead of a link.
 
 ## Unsafe links render as inert text
 

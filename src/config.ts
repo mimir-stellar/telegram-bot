@@ -54,9 +54,15 @@ import {
 } from "./stellar/mock-constants.js";
 
 import {
+  assertRpcEndpointUrl,
+  RpcEndpointUrlError,
+  type RpcEndpointUrlOptions,
+} from "./stellar/rpc-url-policy.js";
+import {
   parseNotificationFeatureFlags,
   type NotificationFeatureFlags,
 } from "./notifications/featureFlags.js";
+import { safeBaseUrl } from "./notifications/link-safety.js";
 import {
   DEFAULT_LOCALE,
   normalizeLocale,
@@ -66,7 +72,6 @@ import {
 import { DEFAULT_SILENT_EVENTS, KNOWN_EVENT_NAMES } from "./notifications/priority.js";
 import { DEFAULT_MAX_RESPONSE_BYTES } from "./stellar/rpc-guard.js";
 import { normalizeCategory } from "./stellar/category.js";
-import { assertRpcEndpointUrl, RpcEndpointUrlError } from "./stellar/rpc-guard.js";
 import { parseSchedule } from "./notifications/schedule.js";
 import { DEFAULT_DIGEST_MAX_PENDING } from "./notifications/digest-checkpoint.js";
 
@@ -199,6 +204,8 @@ export interface StellarConfig {
   rpcEgressAllowlist?: string[];
   /** Permit credential-free loopback RPC URLs (used in mock mode). */
   allowLoopbackRpc?: boolean;
+  /** Explicit opt-in (ALLOW_INSECURE_RPC) for plain-http RPC URLs on a trusted private network. */
+  allowInsecureRpc?: boolean;
   horizonUrl: string;
   networkPassphrase: string;
   /** Optional override for stellar.expert (or compatible) explorer origin. */
@@ -369,6 +376,8 @@ export interface BotConfig extends StellarConfig {
    */
   operatorTelegramUserId: string | null;
   pollIntervalMs: number;
+  /** Fully failed poll cycles before the process exits for a persistent RPC outage. */
+  consecutiveFailureExitThreshold?: number;
   startLookbackLedgers: number;
   cursorFile: string;
   /** Persisted poller counters across restarts. */
@@ -500,8 +509,9 @@ export interface BotConfig extends StellarConfig {
   telegramApiRoot: string | null;
   /**
    * Optional Mimir web-app origin (MIMIR_APP_URL) behind the "Open in Mimir"
-   * notification button; null leaves the keyboard explorer-only. Validated as
-   * an https URL at load time.
+   * notification button; null leaves the keyboard explorer-only. Validated at
+   * load time against the notification link policy (https, or loopback http in
+   * the mock profile).
    */
   mimirAppUrl: string | null;
   /** Optional bearer token for health endpoint authentication. Null disables auth. The server rejects Authorization headers over 4096 UTF-8 bytes before comparison. */
@@ -531,6 +541,9 @@ export const DEFAULT_TELEGRAM_SEND_TIMEOUT_MS = 10_000;
 /** Default cooldown applied to a destination route after a Telegram permission failure. */
 export const DEFAULT_ROUTE_COOLDOWN_MS = 300_000;
 
+/** Default consecutive fully-failed poll cycles before requesting a restart. */
+export const DEFAULT_CONSECUTIVE_FAILURE_EXIT_THRESHOLD = 5;
+
 export class ConfigError extends Error {
   readonly problems: string[];
 
@@ -550,10 +563,12 @@ const DEFAULTS = {
   locale: DEFAULT_LOCALE,
   rpcUrl: NETWORK_RPC_URLS.testnet,
   rpcMaxResponseBytes: DEFAULT_MAX_RESPONSE_BYTES,
+  allowInsecureRpc: false,
   horizonUrl: NETWORK_HORIZON_URLS.testnet,
   networkPassphrase: NETWORK_PASSPHRASES.testnet,
   pollIntervalMs: 30_000,
   minPollIntervalMs: 5_000,
+  consecutiveFailureExitThreshold: DEFAULT_CONSECUTIVE_FAILURE_EXIT_THRESHOLD,
   startLookbackLedgers: 60,
   cursorFile: "./data/cursor.json",
   countersFile: "./data/counters.json",
@@ -784,10 +799,10 @@ function collector(profile: Record<string, string>) {
       return trimmed;
     },
 
-    url(name: string, fallback: string): string {
+    url(name: string, fallback: string, options?: RpcEndpointUrlOptions): string {
       const value = get(name) ?? fallback;
       try {
-        assertRpcEndpointUrl(value, name);
+        assertRpcEndpointUrl(value, name, options);
       } catch (err) {
         if (err instanceof RpcEndpointUrlError) {
           problems.push(err.message);
@@ -798,7 +813,7 @@ function collector(profile: Record<string, string>) {
       return value;
     },
 
-    optionalUrl(name: string): string | null {
+    optionalUrl(name: string, options?: RpcEndpointUrlOptions): string | null {
       const value = read(name);
       if (value === undefined) return null;
 
@@ -818,7 +833,7 @@ function collector(profile: Record<string, string>) {
       }
 
       try {
-        assertRpcEndpointUrl(value, name);
+        assertRpcEndpointUrl(value, name, options);
       } catch (err) {
         if (err instanceof RpcEndpointUrlError) {
           problems.push(err.message);
@@ -877,6 +892,32 @@ function collector(profile: Record<string, string>) {
         return null;
       }
       return value;
+    },
+
+    /**
+     * Validate an explorer or Mimir app base URL against the notification
+     * link policy. Rejects values the renderers would never turn into a link
+     * (non-https, userinfo, whitespace or control characters, oversized).
+     * The mock profile may use a loopback `http:` URL for local fixtures.
+     * The message names only the affected configuration key.
+     */
+    linkBaseUrl(name: string, value: string): string {
+      const allowLoopbackHttp = activeProfileName() === MOCK_PROFILE_NAME;
+      if (safeBaseUrl(value, { allowLoopbackHttp }) === null) {
+        problems.push(
+          allowLoopbackHttp
+            ? `${name} must be an https URL (or a loopback http URL in the mock profile)`
+            : `${name} must be an https URL`,
+        );
+      }
+      return value;
+    },
+
+    /** Optional base URL that the notification link policy can render. */
+    optionalLinkBaseUrl(name: string): string | null {
+      const value = read(name);
+      if (value === undefined) return null;
+      return this.linkBaseUrl(name, value);
     },
 
     int(name: string, fallback: number, min: number, max?: number): number {
@@ -1220,6 +1261,7 @@ function stellarFrom(c: ReturnType<typeof collector>): StellarConfig {
           .map((s) => s.trim())
           .filter((s) => s.length > 0)
       : undefined;
+  const allowInsecureRpc = c.bool("ALLOW_INSECURE_RPC", DEFAULTS.allowInsecureRpc);
 
   return {
     // Left unset when only a passphrase was given, so labels infer from it.
@@ -1228,7 +1270,10 @@ function stellarFrom(c: ReturnType<typeof collector>): StellarConfig {
     squadContractId: c.contractId("SQUAD_CONTRACT_ID"),
     marketContractVersion: c.contractVersion("MARKET_CONTRACT_VERSION", "v1"),
     squadContractVersion: c.contractVersion("SQUAD_CONTRACT_VERSION", "v1"),
-    rpcUrl: c.url("STELLAR_RPC_URL", namedDefaults.rpcUrl),
+    rpcUrl: c.url("STELLAR_RPC_URL", namedDefaults.rpcUrl, {
+      allowInsecureHttp: allowInsecureRpc,
+    }),
+    allowInsecureRpc,
     rpcMaxResponseBytes: c.int(
       "STELLAR_RPC_MAX_RESPONSE_BYTES",
       DEFAULTS.rpcMaxResponseBytes,
@@ -1236,11 +1281,13 @@ function stellarFrom(c: ReturnType<typeof collector>): StellarConfig {
     ),
     ...(rpcEgressAllowlist !== undefined ? { rpcEgressAllowlist } : {}),
     ...(activeProfileName() === MOCK_PROFILE_NAME ? { allowLoopbackRpc: true } : {}),
-    horizonUrl: c.url("STELLAR_HORIZON_URL", namedDefaults.horizonUrl),
+    horizonUrl: c.url("STELLAR_HORIZON_URL", namedDefaults.horizonUrl, {
+      requireHttps: false,
+    }),
     networkPassphrase: c.get("STELLAR_NETWORK_PASSPHRASE") ?? namedDefaults.passphrase,
-    explorerBaseUrl: c.url(
+    explorerBaseUrl: c.linkBaseUrl(
       "STELLAR_EXPLORER_BASE_URL",
-      "https://stellar.expert/explorer",
+      c.get("STELLAR_EXPLORER_BASE_URL") ?? "https://stellar.expert/explorer",
     ),
   };
 }
@@ -1319,6 +1366,11 @@ export function loadConfig(): BotConfig {
     allowedChatIds: c.allowedChatIds("ALLOWED_CHAT_IDS"),
     operatorTelegramUserId: c.optionalUserId("OPERATOR_TELEGRAM_USER_ID"),
     pollIntervalMs: c.int("POLL_INTERVAL_MS", DEFAULTS.pollIntervalMs, DEFAULTS.minPollIntervalMs),
+    consecutiveFailureExitThreshold: c.int(
+      "CONSECUTIVE_FAILURE_EXIT_THRESHOLD",
+      DEFAULTS.consecutiveFailureExitThreshold,
+      1,
+    ),
     startLookbackLedgers: c.int("START_LOOKBACK_LEDGERS", DEFAULTS.startLookbackLedgers, 0),
     cursorFile: path.resolve(process.cwd(), c.get("CURSOR_FILE") ?? DEFAULTS.cursorFile),
     countersFile: path.resolve(process.cwd(), c.get("COUNTERS_FILE") ?? DEFAULTS.countersFile),
@@ -1415,9 +1467,9 @@ export function loadConfig(): BotConfig {
     // A window of 1ms is legal but pointless; 1s is the smallest useful unit.
     logSampleWindowMs: c.int("LOG_SAMPLE_WINDOW_MS", DEFAULTS.logSampleWindowMs, 1_000),
     logBufferLines: c.int("LOG_BUFFER_LINES", DEFAULTS.logBufferLines, 0),
-    telegramWebhookUrl: c.optionalUrl("TELEGRAM_WEBHOOK_URL"),
+    telegramWebhookUrl: c.optionalUrl("TELEGRAM_WEBHOOK_URL", { requireHttps: false }),
     telegramApiRoot: c.loopbackApiRoot("TELEGRAM_API_ROOT"),
-    mimirAppUrl: c.optionalHttpsUrl("MIMIR_APP_URL"),
+    mimirAppUrl: c.optionalLinkBaseUrl("MIMIR_APP_URL"),
     healthAuthToken: c.optionalSecret("HEALTH_AUTH_TOKEN"),
     atomFeedEnabled: c.bool("ATOM_FEED_ENABLED", DEFAULTS.atomFeedEnabled),
     atomFeedMaxEntries: c.int("ATOM_FEED_MAX_ENTRIES", DEFAULTS.atomFeedMaxEntries, 1),
@@ -1680,6 +1732,7 @@ export const CONFIG_KEYS: readonly ConfigKeySpec[] = [
   { key: "STELLAR_NETWORK", secret: false, hasBuiltInDefault: true },
   { key: "STELLAR_RPC_URL", secret: false, hasBuiltInDefault: true },
   { key: "STELLAR_RPC_MAX_RESPONSE_BYTES", secret: false, hasBuiltInDefault: true },
+  { key: "ALLOW_INSECURE_RPC", secret: false, hasBuiltInDefault: true },
   { key: "STELLAR_RPC_EGRESS_ALLOWLIST", secret: false },
   { key: "STELLAR_HORIZON_URL", secret: false, hasBuiltInDefault: true },
   { key: "STELLAR_NETWORK_PASSPHRASE", secret: false, hasBuiltInDefault: true },
@@ -1698,6 +1751,7 @@ export const CONFIG_KEYS: readonly ConfigKeySpec[] = [
   { key: "ALLOWED_CHAT_IDS", secret: true },
   { key: "OPERATOR_TELEGRAM_USER_ID", secret: true },
   { key: "POLL_INTERVAL_MS", secret: false, hasBuiltInDefault: true },
+  { key: "CONSECUTIVE_FAILURE_EXIT_THRESHOLD", secret: false, hasBuiltInDefault: true },
   { key: "START_LOOKBACK_LEDGERS", secret: false, hasBuiltInDefault: true },
   { key: "CURSOR_FILE", secret: false, hasBuiltInDefault: true },
   { key: "ACKNOWLEDGE_CURSOR_REPLAY", secret: false, hasBuiltInDefault: true },
