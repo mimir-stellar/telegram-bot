@@ -381,6 +381,10 @@ export interface PollerStatus {
   lockFile: string | null;
   /** Pid recorded in the lock while this process holds it. */
   lockPid: number | null;
+  /** Hostname recorded in the lock while this process holds it. */
+  lockHostname?: string | null;
+  /** ISO-8601 acquisition timestamp recorded in the lock while this process holds it. */
+  lockAcquiredAt?: string | null;
   /** In-memory cursor state is newer than the persisted file. */
   pendingFlush: boolean;
   lastFlushAt: number | null;
@@ -2461,6 +2465,8 @@ export function createPoller(deps: PollerDeps) {
     ledgerCache: { hits: 0, misses: 0 },
     lockFile: null,
     lockPid: null,
+    lockHostname: null,
+    lockAcquiredAt: null,
     pendingFlush: false,
     lastFlushAt: null,
     suppressedLogs: 0,
@@ -2535,6 +2541,8 @@ export function createPoller(deps: PollerDeps) {
     if (!lock) return;
     instanceLock = null;
     status.lockPid = null;
+    status.lockHostname = null;
+    status.lockAcquiredAt = null;
     await lock.release();
     console.log(`[poller] instance lock released`);
   }
@@ -4290,6 +4298,8 @@ export function createPoller(deps: PollerDeps) {
         instanceLock = await acquireInstanceLock(lockFile);
         status.lockFile = instanceLock.path;
         status.lockPid = instanceLock.payload.pid;
+        status.lockHostname = instanceLock.payload.hostname;
+        status.lockAcquiredAt = instanceLock.payload.acquiredAt;
         console.log(
           `[poller] instance lock acquired pid=${instanceLock.payload.pid} file=${instanceLock.path}`,
         );
@@ -4517,10 +4527,11 @@ export function createPoller(deps: PollerDeps) {
       if (digestCheckpoint) {
         await digestCheckpoint.flush();
       }
+      const releasePromise = releaseInstanceLock();
       // Best-effort: the process may be exiting, but a final snapshot that says
-      // `running: false` is what tells a supervisor the stop was deliberate.
+      // `running: false` (and `instanceLock: null`) tells a supervisor the stop was deliberate.
       void persistStatus();
-      await releaseInstanceLock();
+      await releasePromise;
     },
 
     /**
@@ -4590,8 +4601,8 @@ export function createPoller(deps: PollerDeps) {
       }
 
       status.running = false;
-      await persistStatus();
       await releaseInstanceLock();
+      await persistStatus();
       return { drained, flushed, waitedMs: Math.max(0, now() - startedAt) };
     },
 

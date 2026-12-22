@@ -77,6 +77,7 @@ Operational reference describing all on-disk state files maintained by the Mimir
 - **Writer Module**: [`src/status.ts`](../src/status.ts) (`writeStatusFile`)
 - **Default Path**: `./data/status.json` (configured via `DEFAULTS.statusFile` in [`src/config.ts`](../src/config.ts))
 - **Write Pattern**: Atomic write-then-rename (`${file}.tmp` -> `${file}`) on each poll cycle.
+- **Content**: Allowlisted machine-readable snapshot including `instanceLock` (`{ pid, hostname, ageMs }` while the exclusive instance lock is held, or `null` when released/unheld; never includes the lock path or secrets).
 - **Deleted**: Recreated on next poll cycle.
 - **Corrupt**: Replaced atomically on next cycle write.
 
