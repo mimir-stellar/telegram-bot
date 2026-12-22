@@ -14,6 +14,7 @@ const PUBLIC_LINES = [
   "/menu — Show navigation menu",
   "/status — Last\\-seen ledger and watched contracts",
   "/events — Recent observed contract events",
+  "/activity — Activity summary for retained events",
   "/claim — Recent events for a claim",
   "/contracts — Contract ids and explorer links",
   "/filters — Active notification filters and routing",
@@ -26,12 +27,12 @@ const PUBLIC_LINES = [
   "/follows — List active follow subscriptions for this chat",
 ];
 const ALL_LINES = [
-  ...PUBLIC_LINES.slice(0, 7),
+  ...PUBLIC_LINES.slice(0, 8),
   "/audit — Operator only: audit report \\(redacted, bounded\\)",
-  ...PUBLIC_LINES.slice(7, 13),
+  ...PUBLIC_LINES.slice(8, 14),
   "/pause — Operator only: pause new scans",
   "/resume — Operator only: resume polling now",
-  ...PUBLIC_LINES.slice(13),
+  ...PUBLIC_LINES.slice(14),
 ];
 
 function fixture(operatorTelegramUserId) {

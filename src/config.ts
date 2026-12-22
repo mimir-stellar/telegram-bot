@@ -801,6 +801,22 @@ function collector(profile: Record<string, string>) {
     optionalUrl(name: string): string | null {
       const value = read(name);
       if (value === undefined) return null;
+
+      // Webhook URLs must use https (Telegram requirement)
+      if (name === "TELEGRAM_WEBHOOK_URL") {
+        try {
+          const parsed = new URL(value);
+          if (parsed.protocol !== "https:") {
+            problems.push(`${name} must use https:// (Telegram requirement); got "${value}"`);
+            return null;
+          }
+        } catch {
+          problems.push(`${name} is not a valid URL; got "${value}"`);
+          return null;
+        }
+        return value;
+      }
+
       try {
         assertRpcEndpointUrl(value, name);
       } catch (err) {
@@ -1678,6 +1694,7 @@ export const CONFIG_KEYS: readonly ConfigKeySpec[] = [
   { key: "TELEGRAM_SQUAD_MESSAGE_THREAD_ID", secret: false },
   { key: "TELEGRAM_DEFAULT_TOPIC_ID", secret: false },
   { key: "TELEGRAM_CATEGORY_TOPICS", secret: false },
+  { key: "TELEGRAM_WEBHOOK_URL", secret: false },
   { key: "ALLOWED_CHAT_IDS", secret: true },
   { key: "OPERATOR_TELEGRAM_USER_ID", secret: true },
   { key: "POLL_INTERVAL_MS", secret: false, hasBuiltInDefault: true },
