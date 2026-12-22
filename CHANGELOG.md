@@ -8,6 +8,17 @@ All notable changes to this project are documented here.
 
 ### Added
 
+**Scan diff JSON output** (#1315)
+
+- `npm run scan-diff -- <before.json> <after.json> --json` prints a versioned
+  `{ schemaVersion, before, after, diffs }` document instead of the text
+  report, described by `docs/schemas/scan-diff.schema.json`. Big integers are
+  decimal strings, an absent `before`/`after` key means the field did not
+  exist in that report and `null` means it was null. Text output and exit codes
+  are unchanged; `formatDiffsJson()` and `SCAN_DIFF_SCHEMA_VERSION` are
+  exported from `src/scan-diff-cli.ts`. Covered by
+  `tests/scan-diff-cli.test.mjs`.
+
 **Root config reference check** (#1348)
 
 - `npm run check:config-refs` (`scripts/check-config-references.mjs`) reads the
