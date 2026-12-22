@@ -169,6 +169,7 @@ export const COMMAND_NAMES = [
   "follow",
   "unfollow",
   "follows",
+  "leaderboard",
 ] as const;
 
 /** A registered command name. */
@@ -198,6 +199,7 @@ export const COMMAND_DESCRIPTIONS: Readonly<Record<CommandName, string>> = {
   follow: "Subscribe this chat to a market or squad ref",
   unfollow: "Remove a follow subscription",
   follows: "List active follow subscriptions for this chat",
+  leaderboard: "Challenger payout leaderboard",
 } as const;
 
 // ── Notification template interfaces ─────────────────────────────────────────
@@ -875,6 +877,7 @@ const ES_COMMAND_DESCRIPTIONS: Readonly<Record<CommandName, string>> = {
   follow: "Suscribir este chat a un ref de mercado o escuadrón",
   unfollow: "Eliminar una suscripción de seguimiento",
   follows: "Listar las suscripciones activas de este chat",
+  leaderboard: "Tabla de clasificación de pagos a impugnadores",
 };
 
 const ES_NOTIFICATION_MD: NotificationMarkdownTemplates = {

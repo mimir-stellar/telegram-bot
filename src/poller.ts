@@ -159,6 +159,7 @@ import {
   type DecoderCapabilityReport,
 } from "./stellar/decode.js";
 import { RecentEventStore, type CanonicalEventSummary } from "./commands/events.js";
+import { ChallengerPayoutStore } from "./commands/leaderboard.js";
 
 export interface TargetState {
   source: ContractSource;
@@ -2344,6 +2345,7 @@ export function createPoller(deps: PollerDeps) {
   );
 
   const recentEvents = new RecentEventStore();
+  const challengerPayouts = new ChallengerPayoutStore();
 
   // Per-contract consecutive floor-rewind budget. Kept out of `TargetState` so
   // status output stays plain data. It resets only when a scan comes back
@@ -4073,7 +4075,10 @@ export function createPoller(deps: PollerDeps) {
 
           const newest = scan.events[scan.events.length - 1];
           if (newest !== undefined) current.lastEvent = newest;
-          if (scan.events.length > 0) recentEvents.record(scan.events);
+          if (scan.events.length > 0) {
+            recentEvents.record(scan.events);
+            challengerPayouts.record(scan.events);
+          }
 
           const decodedCount = scan.events.reduce(
             (acc, event) => (event.payload.name !== "unknown" ? acc + 1 : acc),

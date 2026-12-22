@@ -39,6 +39,7 @@ import "./resume.js";
 import "./follow.js";
 import "./unfollow.js";
 import "./follows.js";
+import "./leaderboard.js";
 import "./log-export.js"; // hidden: operator log export
 import "./match-preview.js"; // hidden: operator subscription match count
 import "./digest-preview.js"; // hidden: operator pending digest preview
@@ -167,3 +168,10 @@ export { feesCommand, feesMessage } from "./fees.js";
 export { followCommand, followQuotaMessage } from "./follow.js";
 export { unfollowCommand } from "./unfollow.js";
 export { followsCommand } from "./follows.js";
+export {
+  ChallengerPayoutStore,
+  LEADERBOARD_MAX_ROWS,
+  leaderboardCommand,
+  leaderboardCommandMessage,
+  resolvePayoutEvents,
+} from "./leaderboard.js";
