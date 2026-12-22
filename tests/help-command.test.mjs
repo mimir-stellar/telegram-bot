@@ -26,6 +26,7 @@ const PUBLIC_LINES = [
   "/follow — Subscribe this chat to a market or squad ref",
   "/unfollow — Remove a follow subscription",
   "/follows — List active follow subscriptions for this chat",
+  "/leaderboard — Challenger payout leaderboard",
 ];
 const ALL_LINES = [
   ...PUBLIC_LINES.slice(0, 9),
