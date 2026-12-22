@@ -1,3 +1,4 @@
+// hermetic-data: allow (asserts .dockerignore patterns as strings; never reads or writes data/)
 /**
  * dockerignore.test.mjs
  *
@@ -171,5 +172,6 @@ test("npm start only needs the package files, dist/ and production dependencies"
   assert.equal(isIgnored(rules, "package-lock.json"), false);
   assert.equal(isIgnored(rules, "tsconfig.json"), false);
   assert.equal(isIgnored(rules, "src/index.ts"), false);
-  assert.equal(isIgnored(rules, "data/.gitkeep"), true, "local data/ never leaks into the image");
+  assert.equal(isIgnored(rules, "data/cursor.json"), true, "local data/ state never leaks into the image");
+  assert.equal(isIgnored(rules, "data/.gitkeep"), false, "the empty data/ placeholder stays (see image-contents.test.mjs)");
 });
