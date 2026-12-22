@@ -2,13 +2,14 @@
  * Windowed activity summary builder for claim and squad events.
  *
  * Stake accounting contract:
- * - Only `claim_created` ({@link CLAIM_STAKE_LIFECYCLE_EVENT}) contributes to
- *   `totalStake`. Later lifecycle transitions (`claim_challenged`,
- *   `claim_resolved`) increment their event counts only and never re-add stake,
- *   preventing a single claim's stake from being counted multiple times within
- *   or across windows.
- * - When `claimId` is present on `claim_created` events, stake is counted at
- *   most once per `claimId` so replayed creation events cannot double-count.
+ * - Only `claim_challenged` ({@link CLAIM_STAKE_LIFECYCLE_EVENT}) contributes
+ *   to `totalStake`, matching the decoded Soroban `MarketPayload` schema where
+ *   `claim_challenged` is the sole lifecycle event carrying `stake: bigint`.
+ *   Other lifecycle events (`claim_created`, `claim_resolved`) increment their
+ *   event counts only and never add stake, preventing a single claim's stake
+ *   from being counted multiple times across lifecycle transitions.
+ * - When `claimId` is present on `claim_challenged` events, stake is counted
+ *   at most once per `claimId` so replayed challenge events cannot double-count.
  * - `squad_deposit` events continue to accumulate `amount` into
  *   `totalDepositVolume` unchanged.
  */
@@ -51,10 +52,11 @@ const SQUAD_WITHDRAWAL = "squad_withdrawal";
 
 /**
  * The single claim lifecycle event that contributes to `totalStake`.
- * Challenged and resolved events increment counts only so one claim's stake is
- * never counted more than once.
+ * Matches `MarketPayload` in `src/stellar/decode.ts`, where `claim_challenged`
+ * carries the challenger `stake`. Created and resolved events increment counts
+ * only so one claim's stake is never counted more than once.
  */
-export const CLAIM_STAKE_LIFECYCLE_EVENT = CLAIM_CREATED;
+export const CLAIM_STAKE_LIFECYCLE_EVENT = CLAIM_CHALLENGED;
 
 function claimStakeKey(claimId: ActivityEvent["claimId"]): string | null {
   if (typeof claimId === "number" && Number.isFinite(claimId)) {
@@ -70,8 +72,8 @@ function claimStakeKey(claimId: ActivityEvent["claimId"]): string | null {
  * Aggregate counts and volumes for events whose `at` timestamp falls within
  * `[window.from, window.to]` (inclusive).
  *
- * Only `claim_created` events contribute `stake` to `totalStake` (at most once
- * per `claimId` when `claimId` is supplied). `claim_challenged` and
+ * Only `claim_challenged` events contribute `stake` to `totalStake` (at most
+ * once per `claimId` when `claimId` is supplied). `claim_created` and
  * `claim_resolved` update their counts without adding to `totalStake`.
  * `squad_deposit` events add `amount` to `totalDepositVolume`.
  */
@@ -101,6 +103,9 @@ export function buildActivitySummary(
     switch (event.type) {
       case CLAIM_CREATED:
         summary.claimsCreated += 1;
+        break;
+      case CLAIM_CHALLENGED:
+        summary.claimsChallenged += 1;
         if (typeof event.stake === "bigint" && event.stake >= 0n) {
           const key = claimStakeKey(event.claimId);
           if (key === null) {
@@ -110,9 +115,6 @@ export function buildActivitySummary(
             summary.totalStake += event.stake;
           }
         }
-        break;
-      case CLAIM_CHALLENGED:
-        summary.claimsChallenged += 1;
         break;
       case CLAIM_RESOLVED:
         summary.claimsResolved += 1;
