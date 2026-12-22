@@ -7,9 +7,10 @@
  * Stellar secret seed and a bearer-scheme credential look like. They used to
  * carry their own copies, which drifted apart on digit and length counts: the
  * scanner wanted a 9–10 digit bot id and a 35+ character secret while the
- * redactor accepted 6+ digits and 20+ characters, and their bearer minimums
- * were 16 and 8 characters, so a value one of them caught another let through.
- * This module is now the only definition.
+ * redactor accepted 5+ digits and 20+ characters, and their minimum Bearer
+ * token lengths were 16 and 8, so a value one of them caught another let
+ * through. This module is now the only definition, and it keeps the broadest
+ * of the old boundaries so redaction never catches less than it did.
  *
  * It is plain JavaScript on purpose: the scanner runs from a fresh checkout
  * with `node` and no build step, and TypeScript imports it like any module.
@@ -27,7 +28,7 @@
  * characters. The lookarounds, not `\b`, bound it: a token ending in `-` or
  * `_` must be matched whole.
  */
-export const TELEGRAM_BOT_TOKEN_SOURCE = String.raw`(?<![A-Za-z0-9_-])(?:bot)?\d{6,}:[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])`;
+export const TELEGRAM_BOT_TOKEN_SOURCE = String.raw`(?<![A-Za-z0-9_-])(?:bot)?\d{5,}:[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])`;
 
 /**
  * Stellar secret seed: an `S` strkey, 56 characters. Public `G…` accounts and
@@ -40,7 +41,7 @@ export const STELLAR_SECRET_SEED_SOURCE = String.raw`\bS[A-Z2-7]{55}\b`;
  * tokens are far longer; a lower bound would also match short test values and
  * ordinary prose after the word.
  */
-export const BEARER_TOKEN_SOURCE = String.raw`\bBearer\s+[A-Za-z0-9._~+/=-]{16,}`;
+export const BEARER_TOKEN_SOURCE = String.raw`\bBearer\s+[A-Za-z0-9._~+/=-]{8,}`;
 
 /** @param {string} [flags] */
 export function telegramBotTokenPattern(flags = "g") {

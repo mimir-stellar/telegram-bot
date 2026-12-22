@@ -199,10 +199,10 @@ test("19-char secret part is under the token boundary, 20+ matches", () => {
   assert.equal(scanText("x.ts", long).length, 1);
 });
 
-test("5-digit bot id is under the token boundary, 6+ matches", () => {
+test("4-digit bot id is under the token boundary, 5+ matches", () => {
   const secret = ":AA" + "x".repeat(33);
-  assert.deepEqual(scanText("x.ts", "12345" + secret), []);
-  assert.equal(scanText("x.ts", "123456" + secret).length, 1);
+  assert.deepEqual(scanText("x.ts", "1234" + secret), []);
+  assert.equal(scanText("x.ts", "12345" + secret).length, 1);
 });
 
 test("55-char S-prefix body is under the seed boundary, 56 matches", () => {

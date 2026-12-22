@@ -153,7 +153,7 @@ test("GET /atom requires the health bearer token when configured", async () => {
       assert.equal(await missing.text(), "");
 
       const wrong = await fetch(`${server.url}/atom`, {
-        headers: { Authorization: "Bearer wrong-token" },
+        headers: { Authorization: "Bearer nope" },
       });
       assert.equal(wrong.status, 401);
 

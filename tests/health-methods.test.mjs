@@ -231,7 +231,7 @@ test("health routes preserve authentication before returning 405 on unsupported 
     // Wrong token on DELETE /health/live must return 401, not 405
     const badAuthRes = await fetch(`${server.url}/health/live`, {
       method: "DELETE",
-      headers: { Authorization: "Bearer wrong-token" },
+      headers: { Authorization: "Bearer nope" },
     });
     assert.equal(badAuthRes.status, 401);
     assert.equal(badAuthRes.headers.get("allow"), null);

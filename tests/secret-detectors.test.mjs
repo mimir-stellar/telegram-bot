@@ -27,10 +27,10 @@ const CORPUS = [
   // Telegram bot tokens.
   { name: "BotFather shape (10-digit id, 35-char secret)", value: bot(10, 35), kind: "bot" },
   { name: "9-digit id", value: bot(9, 35), kind: "bot" },
-  { name: "minimum: 6-digit id, 20-char secret", value: bot(6, 20), kind: "bot" },
+  { name: "minimum: 5-digit id, 20-char secret", value: bot(5, 20), kind: "bot" },
   { name: "Bot API URL path form", value: ["bot", bot(10, 35)].join(""), kind: "bot" },
   { name: "secret ending in '-'", value: [bot(9, 24), "-"].join(""), kind: "bot" },
-  { name: "5-digit id is too short", value: bot(5, 35), kind: null },
+  { name: "4-digit id is too short", value: bot(4, 35), kind: null },
   { name: "19-char secret is too short", value: bot(9, 19), kind: null },
   { name: "clock time", value: "12:30:45", kind: null },
   // Stellar secret seeds.
@@ -40,9 +40,10 @@ const CORPUS = [
   { name: "55-char S strkey", value: ["S", "A".repeat(54)].join(""), kind: null },
   // Bearer-scheme values.
   { name: "Bearer with 16-char token", value: ["Bearer", chars(16)].join(" "), kind: "bearer" },
+  { name: "minimum: Bearer with 8-char token", value: ["Bearer", chars(8)].join(" "), kind: "bearer" },
   { name: "lower-case bearer, 32-char token", value: ["bearer", chars(32)].join(" "), kind: "bearer" },
-  { name: "Bearer with 15-char token", value: ["Bearer", chars(15)].join(" "), kind: null },
-  { name: "Bearer followed by a short word", value: ["Bearer", "wrong-token"].join(" "), kind: null },
+  { name: "Bearer with 7-char token", value: ["Bearer", chars(7)].join(" "), kind: null },
+  { name: "scheme with a short word", value: ["Bearer", "realm"].join(" "), kind: null },
 ];
 
 const SCANNER_NAMES = {

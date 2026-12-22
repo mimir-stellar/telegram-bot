@@ -85,7 +85,7 @@ test("health endpoint requires authentication when HEALTH_AUTH_TOKEN is set", as
 
     // Request with invalid token should return 401
     const resInvalid = await fetch(`${server.url}/health`, {
-      headers: { Authorization: "Bearer wrong-token" },
+      headers: { Authorization: "Bearer nope" },
     });
     assert.equal(resInvalid.status, 401);
     assert.equal(await resInvalid.text(), "");
