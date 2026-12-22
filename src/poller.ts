@@ -774,6 +774,10 @@ const CONSECUTIVE_FAILURE_THRESHOLDS = [5, 10, 25, 50, 100];
 export interface PollerDeps {
   config: BotConfig;
   server: rpc.Server;
+  /** Test-only observation point after a state-write boundary; throw to inject a crash. */
+  onStateWriteCheckpoint?: (
+    checkpoint: "cursor-temp-written" | "cursor-renamed" | "backup-copied" | "backup-metadata-renamed",
+  ) => void | Promise<void>;
   /**
    * Optional metrics registry. When provided, the poller increments counters
    * on every observable event. When absent (e.g. in tests that don't need it),
@@ -2940,12 +2944,15 @@ export function createPoller(deps: PollerDeps) {
       // that sends the next start back to the beginning of the retained window.
       const tmp = `${config.cursorFile}.tmp`;
       await writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+      await deps.onStateWriteCheckpoint?.("cursor-temp-written");
       await rename(tmp, config.cursorFile);
+      await deps.onStateWriteCheckpoint?.("cursor-renamed");
       // Copy the committed file to the backup. `copyFile` is not atomic
       // cross-filesystem, but the backup is always at least one generation
       // older than the primary — a crash here leaves the primary intact.
       const backupFile = `${config.cursorFile}.bak`;
       await copyFile(config.cursorFile, backupFile);
+      await deps.onStateWriteCheckpoint?.("backup-copied");
       try {
         const meta: CursorBackupMetadata = {
           version: payload.version,
@@ -2960,6 +2967,7 @@ export function createPoller(deps: PollerDeps) {
           ),
         };
         await writeBackupMetadata(config.cursorFile, meta);
+        await deps.onStateWriteCheckpoint?.("backup-metadata-renamed");
       } catch (metaErr) {
         Logger.warn("poller", `[poller] could not persist backup metadata: ${errorMessage(metaErr)}`);
       }
