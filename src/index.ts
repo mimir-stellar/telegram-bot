@@ -376,13 +376,15 @@ async function main(): Promise<void> {
    * is still safe for the file itself (write-then-rename), and the cost is a
    * cold-ish resume bounded by the last completed cycle.
    */
-  const shutdown = (signal: "SIGINT" | "SIGTERM") => {
+  const shutdown = (signal: string, exitCode = 0) => {
+    // Only a repeated operator signal forces exit; an internal trigger during drain is a no-op.
+    if (shuttingDown && signal !== "SIGINT" && signal !== "SIGTERM") return;
     if (shuttingDown) {
       Logger.warn("shutdown", `[shutdown] ${signal} received again during drain; forcing exit`, {
         signal,
         forced: true,
       });
-      process.exit(forcedSignalExitCode(signal));
+      process.exit(forcedSignalExitCode(signal === "SIGTERM" ? "SIGTERM" : "SIGINT"));
     }
     shuttingDown = true;
     const isSignal = signal === "SIGINT" || signal === "SIGTERM";
@@ -494,6 +496,9 @@ async function main(): Promise<void> {
   // drain path is wired, detach those early handlers so a signal runs the
   // graceful shutdown instead.
   poller.detachEarlySignalHandlers();
+
+  persistentRpcShutdown = () => shutdown("persistent RPC failure", EXIT_RPC_PERSISTENT);
+  if (persistentRpcShutdownPending) persistentRpcShutdown();
 
   process.on("SIGINT", () => shutdown("SIGINT"));
   process.on("SIGTERM", () => shutdown("SIGTERM"));
