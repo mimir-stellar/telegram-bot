@@ -188,7 +188,7 @@ Translators must **never** wrap `NOTIFICATION_MD` template parameters in `escape
 
 ## 4. Command Autocomplete Strings (`COMMAND_DESCRIPTIONS`)
 
-The `COMMAND_DESCRIPTIONS` object in [`src/i18n.ts`](../src/i18n.ts) defines the descriptions for all eleven bot commands:
+The `COMMAND_DESCRIPTIONS` object in [`src/i18n.ts`](../src/i18n.ts) defines the descriptions for all bot commands:
 
 ```ts
 export const COMMAND_DESCRIPTIONS = {

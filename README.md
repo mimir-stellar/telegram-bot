@@ -134,6 +134,7 @@ looks healthy but notifies nobody.
 | `/start` | What the bot is |
 | `/help` | Same, plus the command list |
 | `/claim <claim_id>` | Show recent events for one non-negative claim ID in ledger order, e.g. `/claim 42`. Available in allowed chats. The bot searches the last 100 observed events in memory. A restart clears this window, so an unseen ID may still exist on-chain. |
+| `/activity` | Summarize retained recent event activity: claim and squad counts, total stake, and total deposit volume. Available in allowed chats. |
 | `/status` | Chain tip, the RPC's retained-history floor, the chain clock skew (newest chain close time the bot has seen, against its own clock), both watched contract ids, the last ledger an event was seen in per contract, the persisted cursor, poll/send/skip/dedup counters (plus messages dropped by a shutdown drain and cursors automatically rewound to the retained floor), and the last error |
 | `/audit` | Operator only. The operator audit report: recent scan failures, send failures, skipped and cap-dropped events, cursor problems — redacted and bounded (see [Operator audit trail](#operator-audit-trail)) |
 | `/contracts` | The two contract ids this bot watches (`mimir-market`, `mimir-squad`) and a [stellar.expert](https://stellar.expert) link for each. Reads only from config, so it answers the same during a cold start, a run of RPC failures, or between restarts — unlike `/status`, there is nothing here that can be "unhealthy" |
@@ -169,6 +170,11 @@ in `src/commands/`, an import in `src/commands/index.ts`, metadata in `src/i18n.
 and `src/commands/help-detail.ts`, and regenerating `docs/commands.md`; the shared
 registrar applies each module's gates. This changes no cursor files or deployment
 settings.
+
+In private chats, a misspelled slash command can trigger a suggestion from the
+sender's command menu. If no command is close enough, the hint points to `/help`.
+Hidden commands never appear in suggestions, even for the operator. Typing a
+registered command exactly never triggers a hint.
 
 Commands from a user other than `OPERATOR_TELEGRAM_USER_ID` receive no control
 response and cannot mutate poller state — this includes `/audit`, whose report
