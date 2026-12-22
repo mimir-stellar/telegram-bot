@@ -74,11 +74,11 @@ test("operator-only commands are exactly audit, pause, and resume", () => {
   assert.deepEqual(operatorCommands.sort(), ["audit", "pause", "resume"].sort());
 });
 
-test("allowlist-gated commands are exactly menu, status, events, activity, claim, contracts, health, preview, categories, and stats", () => {
+test("allowlist-gated commands are exactly menu, status, events, activity, claim, closing, contracts, health, preview, categories, and stats", () => {
   const gatedCommands = COMMANDS.filter(isAllowlistGated).map((c) => c.command);
   assert.deepEqual(
     gatedCommands.sort(),
-    ["activity", "categories", "claim", "contracts", "events", "health", "menu", "preview", "stats", "status"].sort(),
+    ["activity", "categories", "claim", "closing", "contracts", "events", "health", "menu", "preview", "stats", "status"].sort(),
   );
 });
 
