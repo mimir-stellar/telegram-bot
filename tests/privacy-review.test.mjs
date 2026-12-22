@@ -7,10 +7,30 @@ import test from "node:test";
 import {
   buildPrivacyReport,
   formatPrivacyReportMarkdown,
+  maskSecret,
   reviewText,
   runPrivacyReview,
   runPrivacyReviewCli,
 } from "../dist/cli/privacy-review.js";
+
+test("maskSecret scales the visible prefix/suffix with value length", () => {
+  // Boundary: short values stay fully masked.
+  assert.equal(maskSecret("12345678"), "[masked]");
+  // A 13-digit chat id must not reveal eight of its digits.
+  assert.equal(maskSecret("1234567890123"), "1…3");
+  assert.equal(maskSecret("-1001234567890"), "-…0");
+  // Longer values reveal proportionally more, capped at four per side.
+  assert.equal(maskSecret("abcdefghijklmnop"), "ab…op");
+  assert.equal(maskSecret("abcdefghijklmnopqrstuvwx"), "abc…vwx");
+  assert.equal(maskSecret("abcdefghijklmnopqrstuvwxyz0123456789"), "abcd…6789");
+});
+
+test("reviewText excerpt for a chat id does not reveal most digits", () => {
+  const findings = reviewText("notes.txt", "chat=-1001234567890\n");
+  const chatId = findings.find((f) => f.kind === "telegram_chat_id");
+  assert.ok(chatId);
+  assert.equal(chatId.excerpt, "-…0");
+});
 
 test("formatPrivacyReportMarkdown pins escaped table output", () => {
   const report = {
