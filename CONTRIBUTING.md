@@ -30,14 +30,35 @@ run `npm install` to regenerate the lockfile, and commit both together — drift
 ## Development checks
 
 Run these locally before opening a PR; CI runs the secret scan, the lockfile
-checks, typecheck, build, and the full test suite on every push and pull request.
+checks, typecheck, build, the full test suite, and the offline end-to-end smoke
+test (`node scripts/e2e-smoke.mjs`) on every supported Node version (20, 22, 24)
+for every push and pull request.
 
 ```bash
 npm run scan:secrets  # fail-fast scan for secret-shaped strings (CI runs it first)
+npm run check:root-files  # tracked root files must be on the reviewed allowlist
+npm run check:config-refs # root config files must be referenced by a script or tool
+npm run scripts:check # fail when a package.json script points at a missing entry file
 npm run typecheck     # no-emit TypeScript check (tsc -p tsconfig.json --noEmit)
 npm run build         # compile src/ -> dist/
 npm test              # build, then run every tests/*.test.mjs with node's built-in runner
 ```
+
+### Root-level config files must be referenced
+
+A root config file that nothing loads is dead weight and a quiet supply-chain
+surface: `postcss.configs.mjs` sat at the repository root pointing at a
+`@tailwindcss/postcss` plugin this repository never installed, and no script,
+test or CI step ever read it (issue #1348). `npm run check:config-refs` reads
+the tracked file list from the Git index and fails when a tracked root config file (`*.config.js`,
+`*.configs.mjs`, `tsconfig*.json`, `docker-compose*.yml`, `.*rc`, `.env*`) is
+not named by another tracked non-markdown file. When it fails, either delete the
+config or wire it into an npm script, a CI step or a test. Files that tooling
+loads by convention only (`package.json`, `.nvmrc`, `railway.json`,
+`.editorconfig`, ...) are exempt through `CONVENTION_REFERENCED_CONFIG_FILES` in
+`scripts/check-config-references.mjs`; add an entry there, with a reason, only
+after review. Markdown mentions deliberately do not count. Prose describing a config
+is not proof a tool loads it.
 
 ### Pre-commit hook (optional)
 
@@ -48,6 +69,9 @@ git config core.hooksPath .githooks
 ```
 
 This opt-in hook runs `scripts/pre-commit.mjs` on staged files prior to each commit.
+It rejects tracked root-level files not listed in
+`scripts/root-files-allowlist.mjs`; CI enforces the same reviewed allowlist with
+`npm run check:root-files`. Add a new root file to that list only after review.
 
 - `npm test` builds `src/` into `dist/` and then runs all suites
   (`tests/*.test.mjs`). It needs no network credentials.

@@ -294,7 +294,10 @@ function who(address: string): string {
 export function clip(text: string, max = MAX_EVENT_FIELD_LENGTH): string {
   const trimmed = text.trim();
   const characters = Array.from(trimmed);
-  return characters.length <= max ? trimmed : `${characters.slice(0, max - 1).join("")}…`;
+  if (characters.length <= max) return trimmed;
+  if (max <= 0) return "";
+  if (max === 1) return "…";
+  return `${characters.slice(0, max - 1).join("")}…`;
 }
 
 function footer(config: StellarConfig, event: DecodedEvent): string {

@@ -84,7 +84,9 @@ test("poller preserves cursor file on directory permission failure and surfaces 
     });
 
     await poller.start();
-    poller.stop();
+    // Drain any in-flight cycle before restoring directory permissions, so a
+    // late cursor write cannot land after the permission check below.
+    await poller.shutdown({ timeoutMs: 5_000 });
 
     const st = poller.status();
     assert.equal(st.cursorLoadError?.kind, "permission");

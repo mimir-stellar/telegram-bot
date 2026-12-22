@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Pre-commit secret scanning hook (issue #604).
+ * Pre-commit guard for unexpected root files and staged secrets.
  *
  * Scans only staged files and their staged contents for secrets before
  * committing. Exits 0 when clean, non-zero (1) when secret findings are detected.
@@ -11,6 +11,7 @@
 
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { findUnexpectedRootFiles, formatUnexpectedRootFiles } from "./check-root-files.mjs";
 import { formatReport, isScannable, scanText } from "./scan-secrets.mjs";
 
 const execFileP = promisify(execFile);
@@ -65,6 +66,12 @@ export async function scanStaged(cwd = process.cwd()) {
 }
 
 export async function main(cwd = process.cwd()) {
+  const unexpectedRootFiles = await findUnexpectedRootFiles(cwd);
+  if (unexpectedRootFiles.length > 0) {
+    console.error(formatUnexpectedRootFiles(unexpectedRootFiles));
+    return 1;
+  }
+
   const { findings, scanned } = await scanStaged(cwd);
 
   if (findings.length > 0) {

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Opt-in git pre-commit hook: scan staged files for secrets before committing.
+# Opt-in git pre-commit hook: check root files and scan staged files for secrets.
 # Enable with: git config core.hooksPath .githooks
 
 node scripts/pre-commit.mjs

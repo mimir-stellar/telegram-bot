@@ -26,7 +26,8 @@ import {
   HINT_COOLDOWN_MS,
 } from "../dist/commands/unknown.js";
 
-import { createBot, clearHintState as botClearHintState } from "../dist/bot.js";
+import { createBot, clearHintState as botClearHintState, registerCommandHandlers } from "../dist/bot.js";
+import { DIGEST_PREVIEW_UNAVAILABLE, registeredCommands } from "../dist/commands/index.js";
 
 // ---------------------------------------------------------------------------
 // Helpers shared by integration cases
@@ -259,6 +260,76 @@ test("private chat receives a hint for an unknown command", async () => {
   assert.ok(replies[0].text.includes("/help"), "reply should suggest /help");
 });
 
+test("the fallback recognises every hidden command even if its handler did not run", async () => {
+  botClearHintState();
+  // Bypass grammy's command middleware to exercise the fallback's own known-name check.
+  let fallback;
+  registerCommandHandlers({
+    command() {},
+    on(_filter, handler) { fallback = handler; },
+  }, { config: makeConfig(), status: makeStatus });
+
+  const replies = [];
+  for (const { command } of registeredCommands().filter(({ hidden }) => hidden)) {
+    for (const name of [command, command.toUpperCase()]) {
+      const { message } = makeCommandUpdate({ chatId: 999, command: name, botMention: "Test_Bot" });
+      message.text += " argument";
+      await fallback({
+        message, chat: message.chat, from: message.from, me: FAKE_BOT_INFO,
+        reply: async (text) => replies.push(text),
+      });
+    }
+  }
+  assert.deepEqual(replies, []);
+  assert.ok(canSendHint(999), "known commands must not consume the hint cooldown");
+});
+
+test("exact hidden commands still go through operator authorization", async () => {
+  botClearHintState();
+  const config = makeConfig({ operatorTelegramUserId: "999" });
+  const bot = createBot({ config, status: makeStatus, botInfo: FAKE_BOT_INFO });
+  const denied = makeCommandUpdate({ chatId: 42, command: "export" });
+  denied.message.from.id = 42;
+  assert.deepEqual(await dispatch(bot, denied), []);
+
+  const allowed = makeCommandUpdate({ chatId: 999, command: "digestpreview", botMention: "test_bot" });
+  allowed.message.text += " flat";
+  assert.deepEqual(await dispatch(bot, allowed), [{ chatId: 999, text: DIGEST_PREVIEW_UNAVAILABLE }]);
+});
+
+for (const [command, operatorTelegramUserId, suggestion] of [
+  ["expor", "42", null],
+  ["matchpreviw", null, null],
+  ["digestprevew", "999", null],
+  ["matpreview", "42", "preview"], // closer to hidden /matchpreview
+  ["StAtu", "42", "status"],
+  ["STATUS", "42", "status"],
+  ["pausee", "42", null],
+  ["pausee", "999", "pause"],
+]) {
+  const role = operatorTelegramUserId === "999" ? "operator" : "non-operator";
+  test(`/${command}@Test_Bot suggests ${suggestion ?? "nothing"} (${role})`, async () => {
+    botClearHintState();
+    const config = makeConfig({ operatorTelegramUserId });
+    const bot = createBot({ config, status: makeStatus, botInfo: FAKE_BOT_INFO });
+    const update = makeCommandUpdate({ chatId: 999, command, botMention: "Test_Bot" });
+    assert.deepEqual(await dispatch(bot, update), [
+      { chatId: 999, text: unknownCommandReply(command, suggestion) },
+    ]);
+  });
+}
+
+test("a denied command and ordinary text never trigger hints", async () => {
+  botClearHintState();
+  const config = makeConfig({ allowedChatIds: ["42"] });
+  const bot = createBot({ config, status: makeStatus, botInfo: FAKE_BOT_INFO });
+  const denied = makeCommandUpdate({ chatId: 999, command: "status" });
+  assert.deepEqual(await dispatch(bot, denied), []);
+  const text = makeCommandUpdate({ chatId: 999, command: "expor" });
+  text.message.entities = [];
+  assert.deepEqual(await dispatch(bot, text), []);
+});
+
 test("group chat receives no reply for an unknown command", async () => {
   botClearHintState();
   const bot = createBot({ config: makeConfig(), status: makeStatus, botInfo: FAKE_BOT_INFO });
@@ -370,4 +441,143 @@ test("known commands are never intercepted by the unknown-command fallback", asy
       "/start must never trigger the unknown-command hint",
     );
   }
+});
+
+// ---------------------------------------------------------------------------
+// Locale: unknownCommandReply uses the message catalogue
+// ---------------------------------------------------------------------------
+
+import {
+  EN_MESSAGES,
+  ES_MESSAGES,
+  UNKNOWN_COMMAND_MESSAGES,
+} from "../dist/i18n.js";
+
+test("unknownCommandReply with no locale returns English with suggestion", () => {
+  const reply = unknownCommandReply("hlep", "help");
+  assert.equal(reply, EN_MESSAGES.unknownCommandMessages.withSuggestion("hlep", "help"));
+  assert.ok(reply.includes("/hlep"));
+  assert.ok(reply.includes("/help"));
+});
+
+test("unknownCommandReply with no locale returns English without suggestion", () => {
+  const reply = unknownCommandReply("xyzzy", null);
+  assert.equal(reply, EN_MESSAGES.unknownCommandMessages.noSuggestion("xyzzy"));
+  assert.ok(reply.includes("/xyzzy"));
+  assert.ok(reply.includes("/help"));
+});
+
+test("unknownCommandReply with locale=en returns English strings", () => {
+  assert.equal(
+    unknownCommandReply("hlep", "help", "en"),
+    EN_MESSAGES.unknownCommandMessages.withSuggestion("hlep", "help"),
+  );
+  assert.equal(
+    unknownCommandReply("xyzzy", null, "en"),
+    EN_MESSAGES.unknownCommandMessages.noSuggestion("xyzzy"),
+  );
+});
+
+test("unknownCommandReply with locale=es returns Spanish strings", () => {
+  const withSuggestion = unknownCommandReply("hlep", "help", "es");
+  const noSuggestion = unknownCommandReply("xyzzy", null, "es");
+
+  assert.equal(withSuggestion, ES_MESSAGES.unknownCommandMessages.withSuggestion("hlep", "help"));
+  assert.equal(noSuggestion, ES_MESSAGES.unknownCommandMessages.noSuggestion("xyzzy"));
+
+  // Spanish hint should contain the typed and suggested commands
+  assert.ok(withSuggestion.includes("/hlep"));
+  assert.ok(withSuggestion.includes("/help"));
+  // Spanish no-suggestion hint should reference /help
+  assert.ok(noSuggestion.includes("/xyzzy"));
+  assert.ok(noSuggestion.includes("/help"));
+  // Spanish strings must differ from English
+  assert.notEqual(withSuggestion, unknownCommandReply("hlep", "help", "en"));
+  assert.notEqual(noSuggestion, unknownCommandReply("xyzzy", null, "en"));
+});
+
+test("unknownCommandReply falls back to English for an unsupported locale", () => {
+  assert.equal(
+    unknownCommandReply("hlep", "help", "fr"),
+    EN_MESSAGES.unknownCommandMessages.withSuggestion("hlep", "help"),
+  );
+  assert.equal(
+    unknownCommandReply("xyzzy", null, "fr"),
+    EN_MESSAGES.unknownCommandMessages.noSuggestion("xyzzy"),
+  );
+});
+
+test("UNKNOWN_COMMAND_MESSAGES matches EN_MESSAGES.unknownCommandMessages exactly", () => {
+  assert.equal(
+    UNKNOWN_COMMAND_MESSAGES.withSuggestion("statu", "status"),
+    EN_MESSAGES.unknownCommandMessages.withSuggestion("statu", "status"),
+  );
+  assert.equal(
+    UNKNOWN_COMMAND_MESSAGES.noSuggestion("xyzzy"),
+    EN_MESSAGES.unknownCommandMessages.noSuggestion("xyzzy"),
+  );
+});
+
+test("Spanish unknownCommandMessages are distinct translations, not English copies", () => {
+  assert.notEqual(
+    ES_MESSAGES.unknownCommandMessages.withSuggestion("hlep", "help"),
+    EN_MESSAGES.unknownCommandMessages.withSuggestion("hlep", "help"),
+  );
+  assert.notEqual(
+    ES_MESSAGES.unknownCommandMessages.noSuggestion("xyzzy"),
+    EN_MESSAGES.unknownCommandMessages.noSuggestion("xyzzy"),
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Integration: bot honours config.locale for the unknown-command hint
+// ---------------------------------------------------------------------------
+
+test("private chat with locale=es receives a Spanish hint", async () => {
+  botClearHintState();
+  const bot = createBot({
+    config: makeConfig({ locale: "es" }),
+    status: makeStatus,
+    botInfo: FAKE_BOT_INFO,
+  });
+
+  const replies = await dispatch(bot, makeCommandUpdate({
+    chatId: 2001,
+    chatType: "private",
+    command: "hlep",
+  }));
+
+  assert.equal(replies.length, 1, "should reply once");
+  const text = replies[0].text;
+  // Spanish hint must contain the typed command and /help
+  assert.ok(text.includes("/hlep"), "Spanish hint must name the typed command");
+  assert.ok(text.includes("/help"), "Spanish hint must suggest the closest command");
+  // Must be the Spanish string (contains "quisiste" or similar Spanish phrasing)
+  assert.equal(
+    text,
+    ES_MESSAGES.unknownCommandMessages.withSuggestion("hlep", "help"),
+    "reply must be the Spanish catalogue entry",
+  );
+});
+
+test("private chat with locale=en receives an English hint", async () => {
+  botClearHintState();
+  const bot = createBot({
+    config: makeConfig({ locale: "en" }),
+    status: makeStatus,
+    botInfo: FAKE_BOT_INFO,
+  });
+
+  const replies = await dispatch(bot, makeCommandUpdate({
+    chatId: 2002,
+    chatType: "private",
+    command: "xyzzy",
+  }));
+
+  assert.equal(replies.length, 1);
+  assert.equal(
+    replies[0].text,
+    EN_MESSAGES.unknownCommandMessages.noSuggestion("xyzzy"),
+    "reply must be the English catalogue entry",
+  );
 });

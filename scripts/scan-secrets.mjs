@@ -83,6 +83,20 @@ export const PATTERNS = [
     // TELEGRAM_TOKEN, …) — the [^A-Za-z] bridge allows an underscore join.
     re: /(?:^|[^A-Za-z])(secret|password|token|api_key|apikey)[a-z_]*\s*[:=]\s*["'][^"']{12,}["']/gi,
   },
+  {
+    name: "dotenv-unquoted-credential",
+    // `HEALTH_AUTH_TOKEN=abc123...` — a dotenv-style `NAME=value` line whose
+    // name looks like a credential and whose value is unquoted. Quoted values
+    // are already covered by generic-assignment above. `.env` itself is
+    // git-ignored and never scanned, so this mainly catches a real value typed
+    // into `.env.example` or any committed dotenv-style file.
+    re: /^(?:export\s+)?[A-Za-z0-9_]*(?:secret|password|token|api_?key|auth|private_?key)[A-Za-z0-9_]*\s*=\s*([^\s"'`#]{8,})\s*$/gim,
+    // Obvious documentation placeholders are not real credentials.
+    isPlaceholder: (value) =>
+      /^(?:<[^>]*>|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|your[-_].*|changeme|example|placeholder|replace[-_].*|x{4,}|\.{3,}|todo)$/i.test(
+        value,
+      ),
+  },
 ];
 
 /** Never scanned, on top of whatever git reports as ignored. */
@@ -156,10 +170,11 @@ export function scanText(relPath, text) {
   const lines = text.split("\n");
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i] ?? "";
-    for (const { name, re } of PATTERNS) {
+    for (const { name, re, isPlaceholder } of PATTERNS) {
       re.lastIndex = 0;
       let m;
       while ((m = re.exec(line)) !== null) {
+        if (isPlaceholder && m[1] !== undefined && isPlaceholder(m[1])) continue;
         findings.push({
           file: relPath,
           line: i + 1,

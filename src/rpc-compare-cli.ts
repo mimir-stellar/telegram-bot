@@ -24,7 +24,7 @@
  *     --from 900 --to 1000 --budget 40
  */
 
-import { pathToFileURL } from "node:url";
+import { isDirectExecution } from "./cli.js";
 
 import { rpc } from "@stellar/stellar-sdk";
 
@@ -583,8 +583,7 @@ async function main(): Promise<number> {
 }
 
 // Only when executed directly, not when imported by tests.
-const invokedPath = process.argv[1];
-if (invokedPath && import.meta.url === pathToFileURL(invokedPath).href) {
+if (isDirectExecution(import.meta.url)) {
   main()
     .then((code) => {
       process.exitCode = code;

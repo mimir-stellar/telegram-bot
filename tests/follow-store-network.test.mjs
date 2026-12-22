@@ -110,7 +110,7 @@ test("opening a version-2 file with a different network throws FollowStoreError"
     await a.follow("chat:1", "market:abc");
 
     const b = createFollowStore({ filePath, network: MAINNET });
-    assert.throws(
+    await assert.rejects(
       () => b.list("chat:1"),
       (err) =>
         err.name === "FollowStoreError" &&
@@ -152,7 +152,7 @@ test("opening a version-1 file with a network set throws FollowStoreError", asyn
     );
 
     const store = createFollowStore({ filePath, network: TESTNET });
-    assert.throws(
+    await assert.rejects(
       () => store.list("chat:1"),
       (err) =>
         err.name === "FollowStoreError" &&
@@ -175,7 +175,7 @@ test("migrateToNetwork upgrades a version-1 file and preserves follows", async (
     );
 
     const store = createFollowStore({ filePath, network: TESTNET });
-    store.migrateToNetwork(TESTNET);
+    await store.migrateToNetwork(TESTNET);
 
     const raw = JSON.parse(await fs.promises.readFile(filePath, "utf8"));
     assert.equal(raw.version, 2, "must upgrade to version 2");
@@ -194,7 +194,7 @@ test("after migrateToNetwork the store reads and writes normally", async () => {
     );
 
     const store = createFollowStore({ filePath, network: TESTNET });
-    store.migrateToNetwork(TESTNET);
+    await store.migrateToNetwork(TESTNET);
 
     // Now reads and writes must work without errors.
     assert.deepEqual(await store.list("chat:1"), ["market:abc"]);
@@ -207,7 +207,7 @@ test("migrateToNetwork throws when the file does not exist", async () => {
   await withTempDir(async (dir) => {
     const filePath = path.join(dir, "no-such-file.json");
     const store = createFollowStore({ filePath, network: TESTNET });
-    assert.throws(
+    await assert.rejects(
       () => store.migrateToNetwork(TESTNET),
       (err) =>
         err.name === "FollowStoreError" && /does not exist/.test(err.message),
@@ -221,7 +221,7 @@ test("migrateToNetwork throws when the file is already version 2", async () => {
     const store = createFollowStore({ filePath, network: TESTNET });
     await store.follow("chat:1", "market:abc"); // creates v2 file
 
-    assert.throws(
+    await assert.rejects(
       () => store.migrateToNetwork(TESTNET),
       (err) =>
         err.name === "FollowStoreError" && /already at version/.test(err.message),

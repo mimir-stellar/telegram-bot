@@ -37,6 +37,7 @@ import type { MetricsServer } from "./metrics.js";
 import { boundText } from "./status.js";
 import { redactUrl, registerSecrets } from "./redact.js";
 import { createFollowStore } from "./subscriptions/store.js";
+import { forcedSignalExitCode } from "./exitCodes.js";
 
 /**
  * Installed before anything else can throw, so a rejection during startup is
@@ -291,6 +292,7 @@ async function main(): Promise<void> {
     config,
     status: () => poller.status(),
     recentEvents: () => poller.recentEvents(),
+    recentClaimEvents: () => poller.recentClaimEvents(),
     audit,
     metrics,
     pause: () => poller.pause(),
@@ -366,13 +368,13 @@ async function main(): Promise<void> {
    * is still safe for the file itself (write-then-rename), and the cost is a
    * cold-ish resume bounded by the last completed cycle.
    */
-  const shutdown = (signal: string) => {
+  const shutdown = (signal: "SIGINT" | "SIGTERM") => {
     if (shuttingDown) {
       Logger.warn("shutdown", `[shutdown] ${signal} received again during drain; forcing exit`, {
         signal,
         forced: true,
       });
-      process.exit(signal === "SIGINT" ? 130 : 143);
+      process.exit(forcedSignalExitCode(signal));
     }
     shuttingDown = true;
     Logger.info("shutdown", `[shutdown] ${signal} received, draining`, { signal });
@@ -472,6 +474,13 @@ async function main(): Promise<void> {
       process.exit(0);
     })();
   };
+
+  // The poller installed minimal SIGINT/SIGTERM handlers as soon as it held
+  // the instance lock, so a signal arriving during startup (before this point)
+  // releases the lock instead of leaving the file behind. Now that the full
+  // drain path is wired, detach those early handlers so a signal runs the
+  // graceful shutdown instead.
+  poller.detachEarlySignalHandlers();
 
   process.on("SIGINT", () => shutdown("SIGINT"));
   process.on("SIGTERM", () => shutdown("SIGTERM"));

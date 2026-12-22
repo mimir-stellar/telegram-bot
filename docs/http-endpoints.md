@@ -134,6 +134,11 @@ During graceful shutdown, the health server transitions readiness to `false` (HT
     "lastRestartGap": null,            // { at, source, cursorLedger, oldestLedger, missedLedgers } or null
     "pendingFlush": false,
     "lastFlushAt": "2026-10-19T09:59:55.000Z",
+    "instanceLock": {                  // optional v1 field; null when no lock is held
+      "pid": 12345,                    // lock owner process id
+      "hostname": "mimir-bot-01",      // redacted, bounded hostname, or null
+      "ageMs": 3720000                 // ms since lock acquisition, or null
+    },
     "targets": [
       {
         "source": "market",
@@ -579,7 +584,7 @@ methods (`Allow: GET` header set).
 | Variable | Default | Effect |
 |---|---|---|
 | `HEALTH_HOST` | `127.0.0.1` | Bind address for the health server |
-| `HEALTH_PORT` | `8787` (or `PORT` if set by platform) | TCP port; `0` disables the listener |
+| `HEALTH_PORT` | `8787` (or `PORT` if set by platform) | Integer TCP port `0`–`65535`; `0` disables the listener; partially numeric values are rejected. `dist/healthcheck.js` resolves it the same way |
 | `HEALTH_STALE_MS` | `90000` | `/health` returns 503 if no successful poll within this window |
 | `HEALTH_AUTH_TOKEN` | _(unset — auth disabled)_ | Bearer token required for every health-server route; headers over 4096 UTF-8 bytes get the same empty 401 as malformed values |
 | `HEALTH_SHUTDOWN_GRACE_MS` | `2000` | Grace period (ms) before stalled HTTP client sockets are force-closed on shutdown (`0` closes immediately) |

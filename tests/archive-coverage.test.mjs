@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  compareArchiveCoverage,
   compareArchiveDirCoverage,
   compareLedgerCoverage,
   formatArchiveCoverageReport,
@@ -12,11 +13,8 @@ import {
   compareScanJsonlCoverage,
   formatScanJsonl,
   MalformedScanJsonlRecordError,
-} from "../dist/stellar/scan-jsonl.js";
-import {
-  compareArchiveCoverage,
   renderArchiveCoverageReport,
-} from "../dist/stellar/archive-coverage.js";
+} from "../dist/stellar/scan-jsonl.js";
 import { withTempDataDir } from "./helpers/temp-data.mjs";
 
 function event(ledger, n = 0) {

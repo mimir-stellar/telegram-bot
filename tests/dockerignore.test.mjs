@@ -157,7 +157,7 @@ test("Dockerfile builds dist/ and the runner keeps package files and dist/", () 
   assert.match(runner, /COPY --from=builder \/app\/dist \.\/dist/, "runner keeps dist/");
   assert.match(runner, /RUN npm ci --omit=dev\b/, "runner installs production dependencies");
   assert.match(runner, /RUN mkdir -p \/app\/data/, "runner creates /app/data for the state volume");
-  assert.match(runner, /^CMD \["npm", "start"\]$/m, "runner starts via npm start");
+  assert.match(runner, /^CMD \["node", "dist\/index\.js"\]$/m, "runner starts node dist/index.js directly");
 });
 
 test("npm start only needs the package files, dist/ and production dependencies", () => {

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
@@ -83,6 +84,37 @@ test("generic-assignment matches trigger-named assignments", () => {
   }
 });
 
+test("dotenv-unquoted-credential matches unquoted dotenv-style assignments", () => {
+  const value = ["abc", "123", "XYZ987"].join("");
+  for (const line of [
+    `HEALTH_AUTH_TOKEN=${value}`,
+    `export API_KEY=${value}`,
+    `DB_PASSWORD=${value}`,
+  ]) {
+    const findings = scanText(".env.example", line);
+    assert.equal(findings.length, 1, line);
+    assert.equal(findings[0].pattern, "dotenv-unquoted-credential");
+  }
+});
+
+test("dotenv-unquoted-credential ignores empty and placeholder values", () => {
+  const value = ["abc", "123", "XYZ987"].join("");
+  for (const line of [
+    "BOT_TOKEN=",
+    "HEALTH_AUTH_TOKEN=<your-token>",
+    "HEALTH_AUTH_TOKEN=your-token-here",
+    "HEALTH_AUTH_TOKEN=${HEALTH_AUTH_TOKEN}",
+    "HEALTH_AUTH_TOKEN=changeme",
+    "STELLAR_NETWORK_PASSPHRASE=Test SDF Network ; September 2015",
+  ]) {
+    assert.deepEqual(scanText(".env.example", line), [], line);
+  }
+  // Quoted assignments stay on the existing generic-assignment pattern.
+  const quoted = scanText(".env.example", `HEALTH_AUTH_TOKEN="${value}"`);
+  assert.equal(quoted.length, 1);
+  assert.equal(quoted[0].pattern, "generic-assignment");
+});
+
 test("token-named variable holding non-secret data is NOT flagged", () => {
   // The value contains trigger words, not the assignment name; and short
   // values stay under the 12-char quoted-literal boundary.
@@ -124,6 +156,23 @@ test("git-ignored real-token files are out of scope", () => {
   assert.equal(isScannable("node_modules/x/index.js"), false);
   assert.equal(isScannable("dist/bot.js"), false);
   assert.equal(isScannable("package-lock.json"), false);
+});
+
+test(".gitignore ignores local env files but keeps .env.example tracked", () => {
+  const rules = readFileSync(".gitignore", "utf8")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("#"));
+  const env = rules.indexOf(".env");
+  const envStar = rules.indexOf(".env.*");
+  const example = rules.indexOf("!.env.example");
+  assert.notEqual(env, -1, ".env rule missing");
+  assert.notEqual(envStar, -1, ".env.* rule missing");
+  assert.notEqual(example, -1, "!.env.example exception missing");
+  // Order matters: the exception only re-includes .env.example when it
+  // comes after the .env.* rule that would otherwise ignore it.
+  assert.ok(env < envStar, ".env should come before .env.*");
+  assert.ok(example > envStar, "!.env.example must come after .env.*");
 });
 
 test(".env.example IS scanned but its placeholders are clean", async () => {

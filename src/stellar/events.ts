@@ -35,12 +35,11 @@
  * cycle to re-derive its position from a ledger number and re-notify.
  */
 
-import { existsSync } from "node:fs";
-import { pathToFileURL } from "node:url";
+import { isDirectExecution } from "../cli.js";
 
 import type { rpc } from "@stellar/stellar-sdk";
 
-import { readAuditFile, renderAuditReport, summarizeAudit } from "../audit.js";
+import { listAuditFiles, readAuditFile, renderAuditReport, summarizeAudit } from "../audit.js";
 import { DEFAULT_DEDUP_WINDOW, EventDedupWindow, eventKey } from "../dedup.js";
 import { loadStellarConfig, networkLabel } from "../config.js";
 import {
@@ -612,7 +611,8 @@ export async function runAuditCli(): Promise<void> {
   const file = flag("file") ?? "./data/audit.jsonl";
   const tail = Math.max(0, Number(flag("tail") ?? 10));
 
-  if (!existsSync(file)) {
+  const auditFiles = await listAuditFiles(file);
+  if (auditFiles.length === 0) {
     console.log(`No audit log at ${file} — nothing recorded yet (or AUDIT_FILE points elsewhere).`);
     return;
   }
@@ -799,8 +799,7 @@ async function main(): Promise<void> {
 
 // Only when executed directly, not when imported by the poller. The audit
 // report has its own entrypoint (src/audit-cli.ts) that calls runAuditCli().
-const invokedPath = process.argv[1];
-if (invokedPath && import.meta.url === pathToFileURL(invokedPath).href) {
+if (isDirectExecution(import.meta.url)) {
   main().catch((err: unknown) => {
     console.error(err instanceof Error ? err.message : err);
     process.exit(1);

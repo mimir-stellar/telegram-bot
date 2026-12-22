@@ -37,9 +37,10 @@ test("pre-commit script exits 0 when no files are staged", async () => {
 test("pre-commit script exits 0 when clean files are staged", async () => {
   const repo = await makeTempRepo();
   try {
-    const file = path.join(repo, "clean.ts");
+    await fs.mkdir(path.join(repo, "src"));
+    const file = path.join(repo, "src", "clean.ts");
     await fs.writeFile(file, "export const meaning = 42;\n", "utf8");
-    await execFileP("git", ["add", "clean.ts"], { cwd: repo });
+    await execFileP("git", ["add", "src/clean.ts"], { cwd: repo });
 
     const { stdout } = await execFileP("node", [PRE_COMMIT_SCRIPT], { cwd: repo });
     assert.match(stdout, /pre-commit secret scan ok — 1 staged file\(s\) scanned, 0 findings/);
@@ -51,9 +52,10 @@ test("pre-commit script exits 0 when clean files are staged", async () => {
 test("pre-commit script exits non-zero and prints only redacted preview when a fake token is staged", async () => {
   const repo = await makeTempRepo();
   try {
-    const file = path.join(repo, "leaky.ts");
+    await fs.mkdir(path.join(repo, "src"));
+    const file = path.join(repo, "src", "leaky.ts");
     await fs.writeFile(file, ["const ", "token", " = ", JSON.stringify(FAKE_BOT_TOKEN), ";\n"].join(""), "utf8");
-    await execFileP("git", ["add", "leaky.ts"], { cwd: repo });
+    await execFileP("git", ["add", "src/leaky.ts"], { cwd: repo });
 
     let threw = false;
     try {
@@ -65,7 +67,7 @@ test("pre-commit script exits non-zero and prints only redacted preview when a f
       // Redaction requirement: must print redacted preview, never the raw token
       assert.ok(output.includes("[REDACTED]"), "output must be redacted");
       assert.ok(output.includes("telegram-bot-token"), "output must report pattern");
-      assert.ok(output.includes("leaky.ts:1"), "output must report file:line");
+      assert.ok(output.includes("src/leaky.ts:1"), "output must report file:line");
       assert.ok(!output.includes(FAKE_BOT_TOKEN), "output must never leak raw token");
     }
     assert.ok(threw, "pre-commit script must exit non-zero on secret findings");
@@ -77,10 +79,11 @@ test("pre-commit script exits non-zero and prints only redacted preview when a f
 test("pre-commit script only scans staged contents, ignoring unstaged modifications", async () => {
   const repo = await makeTempRepo();
   try {
-    const file = path.join(repo, "test.ts");
+    await fs.mkdir(path.join(repo, "src"));
+    const file = path.join(repo, "src", "test.ts");
     // Stage clean content
     await fs.writeFile(file, "export const safe = true;\n", "utf8");
-    await execFileP("git", ["add", "test.ts"], { cwd: repo });
+    await execFileP("git", ["add", "src/test.ts"], { cwd: repo });
 
     // Modify working tree with a token but DO NOT stage it
     await fs.writeFile(file, ["const ", "token", " = ", JSON.stringify(FAKE_BOT_TOKEN), ";\n"].join(""), "utf8");
@@ -96,10 +99,11 @@ test("pre-commit script only scans staged contents, ignoring unstaged modificati
 test("pre-commit script catches secrets when only added in staged changes", async () => {
   const repo = await makeTempRepo();
   try {
-    const file = path.join(repo, "test.ts");
+    await fs.mkdir(path.join(repo, "src"));
+    const file = path.join(repo, "src", "test.ts");
     // Stage secret
     await fs.writeFile(file, ["const ", "token", " = ", JSON.stringify(FAKE_BOT_TOKEN), ";\n"].join(""), "utf8");
-    await execFileP("git", ["add", "test.ts"], { cwd: repo });
+    await execFileP("git", ["add", "src/test.ts"], { cwd: repo });
 
     // Working tree cleaned up, but index still has the token
     await fs.writeFile(file, "export const safe = true;\n", "utf8");
