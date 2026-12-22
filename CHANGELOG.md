@@ -8,6 +8,21 @@ All notable changes to this project are documented here.
 
 ### Added
 
+**Root config reference check** (#1348)
+
+- `npm run check:config-refs` (`scripts/check-config-references.mjs`) reads the
+  Git index and fails when a tracked root-level config file is not named by any
+  other tracked non-markdown file, which is the class of bug that let the stray
+  `postcss.configs.mjs` (a Tailwind PostCSS config for a plugin this repository
+  never installed) live at the root unread. Convention-loaded files are exempt
+  through the commented `CONVENTION_REFERENCED_CONFIG_FILES` map, so each
+  exemption is a reviewed line rather than a silent allowlist entry. Wired into
+  CI's `scan-secrets` job, covered by `tests/config-references.test.mjs` and
+  documented in `CONTRIBUTING.md` and `docs/npm-scripts.md`.
+- Removed the dead `postcss.configs.mjs` entry from
+  `scripts/root-files-allowlist.mjs`; the file itself was already deleted, so
+  the allowlist kept naming a config that no longer exists.
+
 **Archive coverage comparison**
 
 - `compareLedgerCoverage(first, second, options?)` in
@@ -187,6 +202,12 @@ All notable changes to this project are documented here.
   verbatim with its original spelling; the redundant public/neutral key sets are
   removed so the keep rule ("not private → kept") is explicit. Covered by
   `tests/app-links.test.mjs`.
+- The production Docker image (`runner` stage) now starts with
+  `CMD ["node", "dist/index.js"]` instead of `CMD ["npm", "start"]`, so node is
+  PID 1 and `SIGTERM` from `docker stop` or an orchestrator reaches the graceful
+  shutdown drain directly. Same entry point as `npm start`; no configuration
+  change. The README "Graceful shutdown" section documents the drain and grace
+  period under this entrypoint. Covered by `tests/dockerfile-cmd.test.mjs`.
 
 ### Tests
 

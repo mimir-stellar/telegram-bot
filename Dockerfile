@@ -63,5 +63,8 @@ USER nodejs
 # Set environment variables for production
 ENV NODE_ENV=production
 
-# Start the application
-CMD ["npm", "start"]
+# Start the notifier with node directly, in exec form, so node is PID 1 and
+# SIGTERM/SIGINT from `docker stop` or an orchestrator reach the graceful-drain
+# handlers in dist/index.js. `npm start` would sit at PID 1 instead and does not
+# reliably forward the signal. See "Graceful shutdown" in README.md.
+CMD ["node", "dist/index.js"]

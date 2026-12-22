@@ -29,7 +29,8 @@ interface DetectorRule {
 
 /**
  * Detectors for private chat identifiers and secret-shaped values. Patterns
- * are non-global templates; a fresh global copy is created per scan.
+ * are non-global templates; a fresh global copy is created per scan (see
+ * `reviewText`), not per line.
  */
 const DETECTORS: readonly DetectorRule[] = [
   { kind: "telegram_bot_token", pattern: /(?<![A-Za-z0-9_-])\d{6,}:[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/ },
@@ -64,13 +65,21 @@ export function maskSecret(value: string): string {
 export function reviewText(file: string, text: string): PrivacyFinding[] {
   const findings: PrivacyFinding[] = [];
   const lines = text.split(/\r?\n/);
+  // Compile each detector exactly once for this scan instead of rebuilding a
+  // fresh global RegExp for every line of every file. The global copies are
+  // reused across lines, so lastIndex is reset before each line's exec loop.
+  const detectors = DETECTORS.map((rule) => ({
+    kind: rule.kind,
+    pattern: new RegExp(rule.pattern.source, rule.pattern.flags.includes("i") ? "gi" : "g"),
+  }));
   lines.forEach((lineText, index) => {
-    for (const rule of DETECTORS) {
-      const re = new RegExp(rule.pattern.source, rule.pattern.flags.includes("i") ? "gi" : "g");
+    for (const detector of detectors) {
+      const re = detector.pattern;
+      re.lastIndex = 0;
       let match: RegExpExecArray | null;
       while ((match = re.exec(lineText)) !== null) {
         findings.push({
-          kind: rule.kind,
+          kind: detector.kind,
           file,
           line: index + 1,
           column: match.index + 1,

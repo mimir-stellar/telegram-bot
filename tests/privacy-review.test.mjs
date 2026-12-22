@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 
 import {
+  buildPrivacyReport,
   formatPrivacyReportMarkdown,
   maskSecret,
   reviewText,
@@ -153,5 +154,33 @@ test("runPrivacyReviewCli emits markdown/json and exits non-zero on findings", a
     assert.match(out, /unreadable/);
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("reviewText scans every line without regex state carryover", () => {
+  const secret = ["123456789:", "AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"].join("");
+  const text = `token=${secret}\nchat=-1001234567890\nBearer abcdefghijklmnop\n`;
+  const findings = reviewText("multi.txt", text);
+  assert.equal(findings.some((f) => f.kind === "telegram_bot_token" && f.line === 1), true);
+  assert.equal(findings.some((f) => f.kind === "telegram_chat_id" && f.line === 2), true);
+  assert.equal(findings.some((f) => f.kind === "bearer_token" && f.line === 3), true);
+  // ordering is by line then column then kind
+  const lines = findings.map((f) => f.line);
+  const sorted = [...lines].sort((a, b) => a - b);
+  assert.deepEqual(lines, sorted);
+});
+
+test("reviewText compiles detectors once per scan", () => {
+  const OrigRegExp = global.RegExp;
+  let count = 0;
+  global.RegExp = function (...args) {
+    count += 1;
+    return new OrigRegExp(...args);
+  };
+  try {
+    reviewText("count.txt", "nothing sensitive here\nstill nothing\n");
+    assert.equal(count, 6);
+  } finally {
+    global.RegExp = OrigRegExp;
   }
 });

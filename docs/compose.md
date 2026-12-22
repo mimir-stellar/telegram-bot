@@ -33,7 +33,7 @@ The `Dockerfile` defines three stages:
 |-----------|----------|---------|
 | `builder` | Full `node_modules` (all deps) + compiled `dist/` | internal base only |
 | `dev`     | Extends `builder` — keeps `devDependencies` (including `tsx`) and the TypeScript source tree. `NODE_ENV=development`. | `docker-compose.mock.yml` |
-| `runner`  | Minimal production image: `dist/` only, no source, no `devDependencies`. `NODE_ENV=production`. | production deploys |
+| `runner`  | Minimal production image: `dist/` only, no source, no `devDependencies`. `NODE_ENV=production`. Starts with `CMD ["node", "dist/index.js"]` so `SIGTERM` reaches the graceful drain directly (see README "Graceful shutdown"). | production deploys |
 
 Both compose services set `build.target: dev`. The mock tooling
 (`mock:rpc`, `mock:poll`) is invoked through `tsx`, a `devDependency`,
