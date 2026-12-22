@@ -68,6 +68,11 @@ export interface CommandDeps {
     | (() => readonly CanonicalEventSummary[])
     | readonly CanonicalEventSummary[]
     | undefined;
+  /** Retained decoded `challenger_paid` events for `/leaderboard`. */
+  challengerPayouts?:
+    | (() => readonly import("../stellar/decode.js").DecodedEvent[])
+    | readonly import("../stellar/decode.js").DecodedEvent[]
+    | undefined;
 }
 
 /** A slash command handler: grammy's command context plus the bot's deps. */

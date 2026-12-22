@@ -51,6 +51,7 @@ const MENU = [
   "follow",
   "unfollow",
   "follows",
+  "leaderboard",
 ];
 
 const OPERATOR_ONLY = ["audit", "pause", "resume"];

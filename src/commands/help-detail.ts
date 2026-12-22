@@ -156,6 +156,14 @@ export const COMMAND_DETAILS: Record<string, CommandDetail> = {
     description: "List all active follow subscriptions for this chat. Use /follow to add one and /unfollow to remove one.",
     examples: ["/follows"],
   },
+  leaderboard: {
+    usage: "/leaderboard",
+    arguments: "None",
+    whoCanRun: "Anyone in allowed chats",
+    operatorOnly: false,
+    description: "Display a ranked leaderboard of challengers by net USDC winnings from retained settlement events. Shows the top 10 challengers with stake, net payout, and win count, along with the time window covered.",
+    examples: ["/leaderboard"],
+  },
 };
 
 /**

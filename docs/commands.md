@@ -22,6 +22,7 @@
 | `/follow` | Subscribe this chat to a market or squad ref | No | No |
 | `/unfollow` | Remove a follow subscription | No | No |
 | `/follows` | List active follow subscriptions for this chat | No | No |
+| `/leaderboard` | Challenger payout leaderboard | No | Yes |
 
 ## Access Controls
 
