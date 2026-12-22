@@ -37,6 +37,25 @@ test("control characters are stripped", () => {
   assert.strictEqual(normalizeCategory("\uFEFFcrypto\uFEFF"), "crypto");
 });
 
+test("unicode line/paragraph separators are treated as whitespace", () => {
+  // U+2028 Line Separator – words must not merge.
+  assert.strictEqual(normalizeCategory("defi\u2028fi"), "defi fi");
+  // U+2029 Paragraph Separator – words must not merge.
+  assert.strictEqual(normalizeCategory("defi\u2029fi"), "defi fi");
+  // U+202F Narrow No-Break Space – words must not merge.
+  assert.strictEqual(normalizeCategory("defi\u202Ffi"), "defi fi");
+});
+
+test("consecutive unicode separators collapse to a single space", () => {
+  assert.strictEqual(normalizeCategory("defi\u2028\u2029fi"), "defi fi");
+  assert.strictEqual(normalizeCategory("defi\u202F\u202Ffi"), "defi fi");
+});
+
+test("unicode separators at edges are trimmed", () => {
+  assert.strictEqual(normalizeCategory("\u2028crypto\u2029"), "crypto");
+  assert.strictEqual(normalizeCategory("\u202Fcrypto"), "crypto");
+});
+
 test("very long categories are bounded", () => {
   const long = "a".repeat(MAX_CATEGORY_LENGTH * 2);
   const result = normalizeCategory(long);
