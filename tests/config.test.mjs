@@ -46,6 +46,7 @@ function validBotEnv(overrides = {}) {
     SQUAD_CONTRACT_ID: VALID_CONTRACT_B,
     // Clear any values from the test environment that could interfere.
     POLL_INTERVAL_MS: undefined,
+    CONSECUTIVE_FAILURE_EXIT_THRESHOLD: undefined,
     START_LOOKBACK_LEDGERS: undefined,
     CURSOR_FILE: undefined,
     MAX_NOTIFICATIONS_PER_CYCLE: undefined,
@@ -53,6 +54,7 @@ function validBotEnv(overrides = {}) {
     STELLAR_RPC_URL: undefined,
     STELLAR_HORIZON_URL: undefined,
     STELLAR_NETWORK_PASSPHRASE: undefined,
+    TELEGRAM_WEBHOOK_URL: undefined,
     ...overrides,
   };
 }
@@ -197,6 +199,32 @@ test("loadConfig: POLL_INTERVAL_MS=5000 is accepted", () => {
   withEnv(validBotEnv({ POLL_INTERVAL_MS: "5000" }), () => {
     const config = loadConfig();
     assert.equal(config.pollIntervalMs, 5000);
+  });
+});
+
+// ── CONSECUTIVE_FAILURE_EXIT_THRESHOLD ────────────────────────────────────────
+
+test("loadConfig: consecutive RPC failure exit threshold defaults to 5", () => {
+  withEnv(validBotEnv(), () => {
+    assert.equal(loadConfig().consecutiveFailureExitThreshold, 5);
+  });
+});
+
+test("loadConfig: consecutive RPC failure exit threshold accepts a positive integer", () => {
+  withEnv(validBotEnv({ CONSECUTIVE_FAILURE_EXIT_THRESHOLD: "2" }), () => {
+    assert.equal(loadConfig().consecutiveFailureExitThreshold, 2);
+  });
+});
+
+test("loadConfig: consecutive RPC failure exit threshold rejects zero", () => {
+  withEnv(validBotEnv({ CONSECUTIVE_FAILURE_EXIT_THRESHOLD: "0" }), () => {
+    assert.throws(() => loadConfig(), (err) => {
+      assert.ok(err instanceof ConfigError);
+      assert.ok(
+        err.problems.some((p) => p.includes("CONSECUTIVE_FAILURE_EXIT_THRESHOLD")),
+      );
+      return true;
+    });
   });
 });
 
@@ -463,5 +491,128 @@ test("loadConfig: ATOM_FEED_SELF_URL accepts https and rejects http", () => {
       assert.ok(err.problems.some((p) => p.includes("ATOM_FEED_SELF_URL")));
       return true;
     });
+  });
+});
+
+// ── Strict plain decimal integer & port validation (#1339) ────────────────────
+
+test("loadConfig: int() rejects hex, octal, binary, exponent, plus-prefixed, decimal, and unsafe integer spellings", () => {
+  const badSpellings = [
+    "0x2710",
+    "0o23420",
+    "0b10011100010000",
+    "1e4",
+    "1E4",
+    "+10000",
+    "10000.0",
+    "9007199254740992", // Number.MAX_SAFE_INTEGER + 1
+    "999999999999999999999",
+  ];
+  for (const raw of badSpellings) {
+    withEnv(validBotEnv({ POLL_INTERVAL_MS: raw }), () => {
+      assert.throws(
+        () => loadConfig(),
+        (err) => {
+          assert.ok(err instanceof ConfigError);
+          assert.ok(
+            err.problems.some((p) => p.includes("POLL_INTERVAL_MS")),
+            `Expected POLL_INTERVAL_MS rejection for "${raw}", got: ${JSON.stringify(err.problems)}`,
+          );
+          return true;
+        },
+      );
+    });
+  }
+});
+
+test("loadConfig: optionalPort() (METRICS_PORT) and optionalPositiveInt() reject hex, exponent, and out-of-range spellings", () => {
+  for (const raw of ["0x1f90", "8e3", "+8080", "8080.0", "65536", "9007199254740993"]) {
+    withEnv(validBotEnv({ METRICS_PORT: raw }), () => {
+      assert.throws(() => loadConfig(), (err) => {
+        assert.ok(err instanceof ConfigError);
+        assert.ok(
+          err.problems.some((p) => p.includes("METRICS_PORT")),
+          `Expected METRICS_PORT rejection for "${raw}", got: ${JSON.stringify(err.problems)}`,
+        );
+        return true;
+      });
+    });
+  }
+
+  for (const raw of ["0x10", "1e2", "+42", "42.0", "9007199254740993"]) {
+    withEnv(validBotEnv({ TELEGRAM_MARKET_MESSAGE_THREAD_ID: raw }), () => {
+      assert.throws(() => loadConfig(), (err) => {
+        assert.ok(err instanceof ConfigError);
+        assert.ok(
+          err.problems.some((p) => p.includes("TELEGRAM_MARKET_MESSAGE_THREAD_ID")),
+          `Expected TELEGRAM_MARKET_MESSAGE_THREAD_ID rejection for "${raw}", got: ${JSON.stringify(err.problems)}`,
+        );
+        return true;
+      });
+    });
+  }
+});
+
+test("loadConfig: HEALTH_PORT and PORT fallback reject hex, exponent, and ports > 65535", () => {
+  for (const raw of ["0x1f90", "8e3", "+8080", "65536", "9007199254740993"]) {
+    withEnv(validBotEnv({ HEALTH_PORT: raw }), () => {
+      assert.throws(() => loadConfig(), (err) => {
+        assert.ok(err instanceof ConfigError);
+        assert.ok(
+          err.problems.some((p) => p.includes("HEALTH_PORT")),
+          `Expected HEALTH_PORT rejection for "${raw}", got: ${JSON.stringify(err.problems)}`,
+        );
+        return true;
+      });
+    });
+
+    // When HEALTH_PORT is unset, invalid PORT spellings must never override the default 8787.
+    withEnv(validBotEnv({ HEALTH_PORT: undefined, PORT: raw }), () => {
+      assert.equal(loadConfig().healthPort, 8787);
+    });
+  }
+
+  // Plain decimal 65535 is accepted for both HEALTH_PORT and PORT fallback.
+  withEnv(validBotEnv({ HEALTH_PORT: "65535" }), () => {
+    assert.equal(loadConfig().healthPort, 65535);
+  });
+  withEnv(validBotEnv({ HEALTH_PORT: undefined, PORT: "65535" }), () => {
+    assert.equal(loadConfig().healthPort, 65535);
+  });
+});
+
+// ── Webhook URL ───────────────────────────────────────────────────────────────
+
+test("loadConfig: TELEGRAM_WEBHOOK_URL with http:// is rejected", () => {
+  withEnv(validBotEnv({ TELEGRAM_WEBHOOK_URL: "http://bot.example.invalid/hook" }), () => {
+    assert.throws(() => loadConfig(), (err) => {
+      assert.ok(err instanceof ConfigError);
+      assert.ok(
+        err.problems.some((p) => p.includes("TELEGRAM_WEBHOOK_URL") && p.includes("https://")),
+      );
+      return true;
+    });
+  });
+});
+
+test("loadConfig: TELEGRAM_WEBHOOK_URL with https:// is accepted", () => {
+  withEnv(validBotEnv({ TELEGRAM_WEBHOOK_URL: "https://bot.example.invalid/hook" }), () => {
+    assert.equal(loadConfig().telegramWebhookUrl, "https://bot.example.invalid/hook");
+  });
+});
+
+test("loadConfig: TELEGRAM_WEBHOOK_URL that is not a URL is rejected", () => {
+  withEnv(validBotEnv({ TELEGRAM_WEBHOOK_URL: "not a url" }), () => {
+    assert.throws(() => loadConfig(), (err) => {
+      assert.ok(err instanceof ConfigError);
+      assert.ok(err.problems.some((p) => p.includes("TELEGRAM_WEBHOOK_URL")));
+      return true;
+    });
+  });
+});
+
+test("loadConfig: long polling without TELEGRAM_WEBHOOK_URL is unaffected", () => {
+  withEnv(validBotEnv(), () => {
+    assert.equal(loadConfig().telegramWebhookUrl, null);
   });
 });

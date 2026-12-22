@@ -12,6 +12,7 @@ Operational reference describing all on-disk state files maintained by the Mimir
 | **Cursor Quarantine Copy** | None (derived from cursor file) | `./data/cursor.json.corrupt.<timestamp>` | `src/poller.ts` | Atomic rename of the live corrupt cursor file | Safe to delete once post-incident forensics and diagnosis are complete. Not loaded by runtime. | N/A (forensic artifact preserved for investigation; runtime ignores quarantine files). |
 | **Dead-Letter Queue File** | `DEAD_LETTER_FILE` | `./data/dead-letter.json` | `src/deadLetter.ts` | Atomic (write temporary file `${DEAD_LETTER_FILE}.tmp` then rename) | Treated as empty queue on boot. If deleted while running, re-created on the next failed send enqueue or persist. Unsent parked messages previously queued are lost unless recovered from backups. | Logged with a warning (`[dead-letter] unreadable queue... starting empty`). Queue initializes empty in memory; subsequent persists overwrite with valid state. |
 | **Audit Trail File** | `AUDIT_FILE` | `./data/audit.jsonl` | `src/audit.ts` | Append (`appendFile` with JSON line per entry) | If absent, automatically created on next append. Historical audit records prior to deletion are lost. | `/audit` skips unreadable/malformed lines (`unreadableLines` count incremented) and processes valid lines. poller append operations continue appending new entries. |
+| **Follow Store File** | `FOLLOW_FILE` (optional) | `./data/follows.json` (when configured) | `src/subscriptions/store.ts` | Async serialized atomic write (`fs/promises`: write `${FOLLOW_FILE}.<pid>.<ts>.tmp` then rename), one queue per resolved path | Starts with an empty follow store; recreated on the next `/follow` or import. | Moved to `${FOLLOW_FILE}.corrupt.<timestamp>`; source bytes are retained in place if quarantine rename fails. |
 | **Archive Manifest File** | `ARCHIVE_MANIFEST_FILE` | `./data/archive.manifest.json` | `src/stellar/archive.ts` | Atomic (write temporary file `${ARCHIVE_MANIFEST_FILE}.tmp` then rename) | Archive verification reports the manifest as missing; exported archives without a manifest cannot be verified and must be re-exported. | Verification fails closed with a manifest-parse error; the corrupt manifest is never used to accept records. Re-export to regenerate. |
 | **Status Snapshot File** | `STATUS_FILE` | `./data/status.json` | `src/status.ts` | Atomic (write temporary file `${STATUS_FILE}.tmp` then rename) | Harmless to poller loop. Recreated atomically on the next poll cycle. CLI `--status` command will fail to find status until rewritten. | Overwritten atomically on the next poll cycle. External tools or CLI reading corrupt file before next cycle encounter parse errors. |
 | **Instance Lock File** | `INSTANCE_LOCK_FILE` | `./data/poller.lock` | `src/instanceLock.ts` | Exclusive file creation (`O_EXCL` / `wx` flag via `open`) | Poller will re-acquire lock on next startup if no other instance holds it. During runtime, removal removes concurrency protection against double instances. | Stale or unparseable lock payload (non-JSON, bad schema, or dead PID) is warned and automatically unlinked by next acquiring instance. |
@@ -48,6 +49,28 @@ Operational reference describing all on-disk state files maintained by the Mimir
 - **Default Path**: `${cursorFile}.corrupt.<YYYY-MM-DDTHH-mm-ss-sssZ>`
 - **Write Pattern**: Atomic `rename` of the corrupt primary cursor file.
 - **Recovery Role**: Preserves corrupt bytes for forensic examination without blocking the poller from starting cold.
+- **Doctor Visibility**: `npm run doctor` counts these artifacts (see "Doctor reporting of quarantine artifacts" below).
+
+### Doctor reporting of quarantine artifacts
+
+`npm run doctor` (see [`src/doctor-cli.ts`](../src/doctor-cli.ts)) closes the loop on every
+quarantine path in this document. It scans the directories holding the cursor file,
+digest checkpoint, message index and follow store for two artifact shapes:
+
+- `<stateFile>.corrupt.<stamp>` — quarantine copies of corrupt cursor, message-index,
+  digest-checkpoint and follow-store files. The stamp is either the shared dashed ISO
+  form (`2026-11-19T00-00-00-000Z`, produced by `formatQuarantineStamp` in
+  [`src/poller.ts`](../src/poller.ts)) or bare epoch milliseconds.
+- `quarantine-<stamp>-<index>.jsonl` — preserved undecodable-event records written by
+  the event quarantine.
+
+The doctor reports only metadata: file **count**, the **newest** artifact timestamp
+(parsed from the filename stamp, falling back to file mtime) and the **total size** in
+bytes. A non-zero count is a `WARN`, never a `FAIL`, because quarantined files never
+block the bot. Artifact **contents are never read or printed** — corrupt bytes may
+contain anything, so the doctor opens only directory listings and file stats. The same
+summary (`count`, `totalBytes`, `newestTimestamp`) is carried into the support bundle's
+`doctor.quarantine` section as structured metadata.
 
 ### 4. Dead-Letter Queue File (`DEAD_LETTER_FILE`)
 - **Writer Module**: [`src/deadLetter.ts`](../src/deadLetter.ts) (`createDeadLetterQueue`)
@@ -76,6 +99,7 @@ Operational reference describing all on-disk state files maintained by the Mimir
 - **Writer Module**: [`src/status.ts`](../src/status.ts) (`writeStatusFile`)
 - **Default Path**: `./data/status.json` (configured via `DEFAULTS.statusFile` in [`src/config.ts`](../src/config.ts))
 - **Write Pattern**: Atomic write-then-rename (`${file}.tmp` -> `${file}`) on each poll cycle.
+- **Content**: Allowlisted machine-readable snapshot including `instanceLock` (`{ pid, hostname, ageMs }` while the exclusive instance lock is held, or `null` when released/unheld; never includes the lock path or secrets).
 - **Deleted**: Recreated on next poll cycle.
 - **Corrupt**: Replaced atomically on next cycle write.
 

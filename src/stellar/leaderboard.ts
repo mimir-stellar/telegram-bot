@@ -6,6 +6,7 @@
  */
 
 import type { DecodedEvent, MarketPayload } from "./decode.js";
+import { eventKey } from "../dedup.js";
 
 export interface LeaderboardRow {
   challenger: string;
@@ -19,6 +20,8 @@ export type LeaderboardEntry = LeaderboardRow;
 
 export interface BuildLeaderboardOptions {
   limit?: number;
+  /** When set, only events emitted by this contract id are included. */
+  contractId?: string;
 }
 
 /**
@@ -26,7 +29,10 @@ export interface BuildLeaderboardOptions {
  *
  * - Sums stake and net per challenger as bigint
  * - Counts number of winning settlements (wins)
+ * - Ignores repeated events with the same canonical {@link eventKey}
+ * - Counts each event without a usable key (its identity cannot be guessed)
  * - Ignores non-challenger_paid events
+ * - Optionally filters by contract id (unfiltered by default)
  * - Sorts descending by net winnings, breaking ties ascending by address
  * - Applies optional { limit } slice
  */
@@ -36,10 +42,13 @@ export function buildLeaderboard(
 ): LeaderboardRow[] {
   if (!events) return [];
 
+  const contractId = typeof options?.contractId === "string" ? options.contractId.trim() : "";
   const aggregates = new Map<string, { stake: bigint; net: bigint; wins: number }>();
+  const seenEventKeys = new Set<string>();
 
   for (const event of events) {
     if (!event || typeof event !== "object") continue;
+    if (contractId && (event as any).contractId !== contractId) continue;
 
     const payload = (event as any).payload ?? event;
     if (!payload || typeof payload !== "object" || payload.name !== "challenger_paid") {
@@ -48,6 +57,12 @@ export function buildLeaderboard(
 
     const challenger = typeof payload.challenger === "string" ? payload.challenger.trim() : "";
     if (!challenger) continue;
+
+    const key = eventKey(event);
+    if (key !== null) {
+      if (seenEventKeys.has(key)) continue;
+      seenEventKeys.add(key);
+    }
 
     const stake = BigInt(payload.stake ?? 0n);
     const net = BigInt(payload.net ?? 0n);

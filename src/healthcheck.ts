@@ -19,6 +19,10 @@ import { readFileSync } from "node:fs";
 
 import { resolveHealthPort } from "./health-port.js";
 
+// Maximum number of bytes read from the health response body before truncating.
+// Prevents unbounded memory growth if a server returns an unexpectedly large body.
+export const MAX_RESPONSE_BODY_BYTES = 64 * 1024;
+
 function formatReportValue(value: unknown): string {
   if (value === null || value === undefined) return String(value);
   if (typeof value === "object") return JSON.stringify(value);
@@ -76,6 +80,14 @@ function main() {
     process.exit(0);
   }
 
+  const headers: Record<string, string> = {
+    Connection: "close",
+  };
+  const authToken = process.env.HEALTH_AUTH_TOKEN;
+  if (authToken) {
+    headers.Authorization = `Bearer ${authToken}`;
+  }
+
   const req = http.request(
     {
       host,
@@ -83,21 +95,26 @@ function main() {
       path: "/health",
       method: "GET",
       timeout: 2000,
-      headers: {
-        Connection: "close",
-      },
+      headers,
     },
     (res) => {
       let body = "";
+      let truncated = false;
       res.on("data", (chunk) => {
+        if (truncated) return;
         body += chunk;
+        if (Buffer.byteLength(body, "utf8") > MAX_RESPONSE_BODY_BYTES) {
+          body = Buffer.from(body, "utf8").subarray(0, MAX_RESPONSE_BODY_BYTES).toString("utf8");
+          truncated = true;
+        }
       });
       res.on("end", () => {
         if (res.statusCode === 200) {
           console.log("[healthcheck] OK");
           process.exit(0);
         } else {
-          console.error(`[healthcheck] Failed: HTTP ${res.statusCode} - ${body.trim()}`);
+          const suffix = truncated ? " (truncated)" : "";
+          console.error(`[healthcheck] Failed: HTTP ${res.statusCode} - ${body.trim()}${suffix}`);
           process.exit(1);
         }
       });

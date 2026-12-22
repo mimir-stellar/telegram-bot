@@ -34,7 +34,7 @@
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { config as loadDotenv } from "dotenv";
-import { pathToFileURL } from "node:url";
+import { isDirectExecution } from "./cli.js";
 
 import {
   clearRecoveryCheckpoint,
@@ -1284,8 +1284,7 @@ async function main(): Promise<void> {
   }
 }
 
-const invokedPath = process.argv[1];
-if (invokedPath && import.meta.url === pathToFileURL(invokedPath).href) {
+if (isDirectExecution(import.meta.url)) {
   main().catch((err: unknown) => {
     const message = err instanceof Error ? err.message : "dlq command failed";
     console.error(`[dlq] ${message.replace(/\s+/g, " ").slice(0, 300)}`);

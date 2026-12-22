@@ -23,6 +23,7 @@
  * from any real bot's `data/cursor.json`.
  */
 
+import { EXIT_USAGE, isDirectExecution } from "./cli.js";
 import {
   ConfigError,
   activeProfileName,
@@ -55,7 +56,7 @@ async function main(): Promise<void> {
   const parsed = parseMockCli(process.argv);
   if (!parsed.ok) {
     console.error(`[dry-run] ${parsed.error}`);
-    process.exit(2);
+    process.exit(EXIT_USAGE);
   }
   const { port, malformed, ...failures } = parsed.options;
 
@@ -111,11 +112,13 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((err: unknown) => {
-  if (err instanceof ConfigError) {
-    console.error(`\n${err.message}\n`);
+if (isDirectExecution(import.meta.url)) {
+  main().catch((err: unknown) => {
+    if (err instanceof ConfigError) {
+      console.error(`\n${err.message}\n`);
+      process.exit(1);
+    }
+    console.error(`[dry-run] startup failed: ${safeErrorMessage(err)}`);
     process.exit(1);
-  }
-  console.error(`[dry-run] startup failed: ${safeErrorMessage(err)}`);
-  process.exit(1);
-});
+  });
+}

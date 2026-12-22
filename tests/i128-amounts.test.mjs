@@ -234,10 +234,12 @@ test("market_settled at the i128 maximum keeps every amount field exact", () => 
   const expected =
     "💰 *Claim \\#7 settled*\n" +
     "Paid out: *\u206817014118346046923173168730371588\\.4105727 USDC\u2069* · fees \u20680\\.0000000 USDC\u2069\n" +
-    // #639 lists every share of the gross with its percentage.
+    // #639 lists every share of the gross with its percentage; #1300 adds the
+    // unattributed remainder when totalPaid exceeds owed + fees + dust.
     "Owed to challengers: 1\\.0000000 USDC \\(0\\.00%\\)\n" +
     "Total fees: 0\\.0000000 USDC \\(0\\.00%\\)\n" +
-    "Dust: 0\\.0000001 USDC \\(0\\.00%\\)" +
+    "Dust: 0\\.0000001 USDC \\(0\\.00%\\)\n" +
+    "Unattributed remainder: 17014118346046923173168730371587\\.4105726 USDC \\(100\\.00%\\)" +
     EXPLORER_FOOTER;
   assert.equal(formatEvent(config, decoded), expected);
 });

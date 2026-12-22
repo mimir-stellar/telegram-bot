@@ -7,6 +7,7 @@
  */
 
 import { escapeMd } from "../notifications/format.js";
+import { escapeMdLinkUrl } from "../notifications/link-safety.js";
 import { networkLabel, type BotConfig } from "../config.js";
 import { contractExplorerUrl } from "../stellar/client.js";
 import { defineCommand } from "./registry.js";
@@ -37,7 +38,7 @@ export function contractsMessage(config: BotConfig): string {
       "",
       `*${target.label}* \\(${escapeMd(target.version ?? "v1")}\\)`,
       `\`${escapeMd(target.contractId)}\``,
-      `[View on stellar\\.expert](${contractExplorerUrl(config, target.contractId)})`,
+      `[View on stellar\\.expert](${escapeMdLinkUrl(contractExplorerUrl(config, target.contractId))})`,
     );
   }
 

@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { isDirectExecution } from "./cli.js";
 import { createHash } from "node:crypto";
 
 /**
@@ -200,8 +200,7 @@ export function generateSbom(rootDir: string = process.cwd()): SbomDocument {
 /**
  * Main entry point for CLI usage.
  */
-const invokedPath = process.argv[1];
-if (invokedPath && import.meta.url === pathToFileURL(invokedPath).href) {
+if (isDirectExecution(import.meta.url)) {
   const rootDir = process.argv[2] ?? process.cwd();
   const sbom = generateSbom(rootDir);
   console.log(JSON.stringify(sbom, null, 2));

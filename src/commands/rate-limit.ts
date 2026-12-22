@@ -84,9 +84,15 @@ export class CommandRateLimiter {
 
   /**
    * Attempt to consume `cost` token(s) for the specified chat.
-   * Returns true if allowed, false if rate limited.
+   * Returns true if allowed, false if rate limited. A non-positive or
+   * non-finite cost (<= 0, NaN, +/-Infinity) is rejected without adding
+   * tokens or bypassing the bucket.
    */
   consume(chatId: string | number, cost: number = 1): boolean {
+    if (!Number.isFinite(cost) || cost <= 0) {
+      return false;
+    }
+
     const key = String(chatId);
     const at = this.now();
 

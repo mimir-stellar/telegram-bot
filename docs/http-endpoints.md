@@ -134,6 +134,11 @@ During graceful shutdown, the health server transitions readiness to `false` (HT
     "lastRestartGap": null,            // { at, source, cursorLedger, oldestLedger, missedLedgers } or null
     "pendingFlush": false,
     "lastFlushAt": "2026-10-19T09:59:55.000Z",
+    "instanceLock": {                  // optional v1 field; null when no lock is held
+      "pid": 12345,                    // lock owner process id
+      "hostname": "mimir-bot-01",      // redacted, bounded hostname, or null
+      "ageMs": 3720000                 // ms since lock acquisition, or null
+    },
     "targets": [
       {
         "source": "market",
@@ -476,6 +481,7 @@ The metrics registry tracks:
 | `mimir_bot_rpc_requests_total` | counter | Successful Soroban RPC `getEvents` calls |
 | `mimir_bot_rpc_errors_total` | counter | Failed Soroban RPC calls |
 | `mimir_bot_events_decoded_total` | counter | Events returned by the RPC and passed to the decoder |
+| `mimir_bot_decode_outcomes_total` | counter | Soroban event decode outcomes labelled by bounded `source` (`market`, `squad`, `other`) and `outcome` (`decoded`, `admin`, `unknown`, `malformed`); `eventName` is never used as a label |
 | `mimir_bot_events_skipped_total` | counter | Events not notified (unknown type, no formatter, or cycle cap) |
 | `mimir_bot_notifications_sent_total` | counter | Telegram messages successfully sent |
 | `mimir_bot_notifications_failed_total` | counter | Telegram sends that threw (cursor still advanced) |

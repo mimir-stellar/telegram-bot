@@ -5,6 +5,7 @@ import {
   displayUsdcMarkdownV2,
   escapeMarkdownV2,
 } from "../dist/notifications/amount-display.js";
+import { escapeMd } from "../dist/notifications/format.js";
 
 const UNIT = 10n ** 7n; // 1 USDC in 7-decimal units
 
@@ -71,6 +72,23 @@ test("displayUsdc: negative amounts", () => {
   assert.strictEqual(displayUsdc(-1000n * UNIT), "-1,000");
 });
 
+test("displayUsdc: negative sub-cent amounts drop sign when truncated to zero", () => {
+  // -0.0000001 and -0.0099999 truncate to 0 at default maxDecimals (2)
+  assert.strictEqual(displayUsdc("-1"), "0");
+  assert.strictEqual(displayUsdc(-1n), "0");
+  assert.strictEqual(displayUsdc("-99999"), "0");
+  // minDecimals pads zeros without restoring the negative sign
+  assert.strictEqual(displayUsdc("-1", { minDecimals: 2 }), "0.00");
+  assert.strictEqual(displayUsdc("-99999", { minDecimals: 2 }), "0.00");
+  // truncating to 0 decimals drops sign only when integer part is 0
+  assert.strictEqual(displayUsdc("-5000000", { maxDecimals: 0 }), "0");
+  assert.strictEqual(displayUsdc("-10000000", { maxDecimals: 0 }), "-1");
+  // boundary: non-zero truncated values keep the negative sign
+  assert.strictEqual(displayUsdc("-100000"), "-0.01");
+  assert.strictEqual(displayUsdc("-100000", { maxDecimals: 1 }), "0");
+  assert.strictEqual(displayUsdc("-1", { maxDecimals: 7 }), "-0.0000001");
+});
+
 test("displayUsdc: validates options", () => {
   assert.throws(() => displayUsdc("0", { minDecimals: 3, maxDecimals: 2 }));
   assert.throws(() => displayUsdc("0", { maxDecimals: 8 }));
@@ -84,18 +102,23 @@ test("displayUsdc: rejects invalid input", () => {
   assert.throws(() => displayUsdc(Number.NaN));
 });
 
-test("escapeMarkdownV2: escapes reserved characters", () => {
+test("escapeMarkdownV2: escapes reserved characters including backslashes via escapeMd", () => {
   assert.strictEqual(escapeMarkdownV2("12.345"), "12\\.345");
   assert.strictEqual(escapeMarkdownV2("1,000"), "1,000");
   assert.strictEqual(escapeMarkdownV2("-12.3"), "\\-12\\.3");
+  assert.strictEqual(escapeMarkdownV2("a\\b"), "a\\\\b");
+  assert.strictEqual(escapeMarkdownV2("\\-12.3"), "\\\\\\-12\\.3");
+  const allReserved = "_*[]()~`>#+-=|{}.!\\";
   assert.strictEqual(
-    escapeMarkdownV2("_*[]()~`>#+-=|{}.!"),
-    "\\_\\*\\[\\]\\(\\)\\~\\`\\>\\#\\+\\-\\=\\|\\{\\}\\.\\!",
+    escapeMarkdownV2(allReserved),
+    "\\_\\*\\[\\]\\(\\)\\~\\`\\>\\#\\+\\-\\=\\|\\{\\}\\.\\!\\\\",
   );
+  assert.strictEqual(escapeMarkdownV2(allReserved), escapeMd(allReserved));
 });
 
-test("displayUsdcMarkdownV2: combines formatting and escaping", () => {
+test("displayUsdcMarkdownV2: combines formatting and escaping via escapeMd", () => {
   assert.strictEqual(displayUsdcMarkdownV2("123450000", { maxDecimals: 7 }), "12\\.345");
   assert.strictEqual(displayUsdcMarkdownV2(1000n * UNIT), "1,000");
   assert.strictEqual(displayUsdcMarkdownV2("-123450000", { maxDecimals: 7 }), "\\-12\\.345");
+  assert.strictEqual(displayUsdcMarkdownV2("-1"), "0");
 });

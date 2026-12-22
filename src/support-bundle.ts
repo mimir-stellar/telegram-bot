@@ -15,8 +15,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
+import { isDirectExecution } from "./cli.js";
 import { EXIT_ERROR, EXIT_OK } from "./exitCodes.js";
 import { runDoctor, type DoctorReport, type DoctorOptions } from "./doctor-cli.js";
 import type { HealthReport } from "./health.js";
@@ -106,7 +107,13 @@ export interface SupportBundle {
   };
   health: SupportBundleHealth | null;
   status: SupportBundleStatus | null;
-  doctor: { ok: boolean; checks: Array<{ name: string; status: string; message: string }> } | null;
+  doctor:
+    | {
+        ok: boolean;
+        checks: Array<{ name: string; status: string; message: string }>;
+        quarantine: { count: number; totalBytes: number; newestTimestamp: string | null } | null;
+      }
+    | null;
   errors: Array<{ kind: string; message: string }>;
 }
 
@@ -230,6 +237,7 @@ function summarizeStatus(status: unknown): SupportBundleStatus | null {
 
 function summarizeDoctor(doctor: DoctorReport | null | undefined): SupportBundle["doctor"] {
   if (!doctor || !Array.isArray(doctor.checks)) return null;
+  const quarantine = doctor.quarantine ?? null;
   return {
     ok: doctor.ok === true,
     checks: doctor.checks.map((check) => ({
@@ -237,6 +245,15 @@ function summarizeDoctor(doctor: DoctorReport | null | undefined): SupportBundle
       status: safeString(check.status, "unknown"),
       message: boundText(redactText(safeString(check.message)), MAX_BUNDLE_ERROR_CHARS),
     })),
+    quarantine:
+      quarantine === null
+        ? null
+        : {
+            count: safeNumber(quarantine.count) ?? 0,
+            totalBytes: safeNumber(quarantine.totalBytes) ?? 0,
+            newestTimestamp:
+              typeof quarantine.newestTimestamp === "string" ? quarantine.newestTimestamp : null,
+          },
   };
 }
 
@@ -497,8 +514,7 @@ Tokens, private messages and complete environment dumps are never included.
   process.exit(bundle.doctor?.ok === false ? EXIT_ERROR : EXIT_OK);
 }
 
-const invokedPath = process.argv[1];
-if (invokedPath && import.meta.url === pathToFileURL(path.resolve(invokedPath)).href) {
+if (isDirectExecution(import.meta.url)) {
   main().catch((err: unknown) => {
     console.error(`[support-bundle] unexpected error: ${errorSummary(err)}`);
     process.exit(EXIT_ERROR);

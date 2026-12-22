@@ -14,6 +14,9 @@ const PUBLIC_LINES = [
   "/menu — Show navigation menu",
   "/status — Last\\-seen ledger and watched contracts",
   "/events — Recent observed contract events",
+  "/activity — Activity summary for retained events",
+  "/claim — Recent events for a claim",
+  "/closing — Squad markets closing soon",
   "/contracts — Contract ids and explorer links",
   "/filters — Active notification filters and routing",
   "/health — Health assessment and operational readiness",
@@ -25,12 +28,12 @@ const PUBLIC_LINES = [
   "/follows — List active follow subscriptions for this chat",
 ];
 const ALL_LINES = [
-  ...PUBLIC_LINES.slice(0, 6),
+  ...PUBLIC_LINES.slice(0, 9),
   "/audit — Operator only: audit report \\(redacted, bounded\\)",
-  ...PUBLIC_LINES.slice(6, 12),
+  ...PUBLIC_LINES.slice(9, 15),
   "/pause — Operator only: pause new scans",
   "/resume — Operator only: resume polling now",
-  ...PUBLIC_LINES.slice(12),
+  ...PUBLIC_LINES.slice(15),
 ];
 
 function fixture(operatorTelegramUserId) {
@@ -73,7 +76,8 @@ for (const operatorId of [null, "42"]) {
         assert.ok(description.length >= 1 && description.length <= 256);
       }
     }
-    assert.equal(handlers.size, 21, "disabled operator handlers still enforce authorization");
+    // The three hidden operator tools are registered even when omitted from the menu.
+    assert.equal(handlers.size, ALL_LINES.length + 3, "disabled operator handlers still enforce authorization");
   });
 }
 
