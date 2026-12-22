@@ -5,6 +5,12 @@ import path from "node:path";
 import test from "node:test";
 
 import {
+  MAX_LOCK_HOSTNAME_CHARS,
+  buildInstanceLockSnapshot,
+  computeLockAgeMs,
+} from "../dist/instanceLock.js";
+import { createPoller } from "../dist/poller.js";
+import {
   MAX_ERROR_CHARS,
   STATUS_SCHEMA_VERSION,
   boundText,
@@ -229,6 +235,133 @@ test("writeStatusFile reports failure instead of throwing", async () => {
     const snapshot = buildStatusSnapshot(config, status(), 1_000);
     assert.equal(await writeStatusFile(path.join(dir, "blocker"), snapshot), false);
   } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("snapshot exposes instanceLock owner pid, hostname, and ageMs when held", () => {
+  const acquiredAt = new Date(1_000_000).toISOString();
+  const snapshot = buildStatusSnapshot(
+    config,
+    status({
+      lockFile: "/var/lib/mimir/poller.lock",
+      lockPid: 4242,
+      lockHostname: "mimir-bot-01.internal",
+      lockAcquiredAt: acquiredAt,
+    }),
+    1_060_000,
+  );
+
+  assert.deepEqual(snapshot.instanceLock, {
+    pid: 4242,
+    hostname: "mimir-bot-01.internal",
+    ageMs: 60_000,
+  });
+
+  // Lock file path and secrets must never appear in the persisted snapshot.
+  const serialized = serializeStatus(snapshot);
+  assert.ok(!serialized.includes("/var/lib/mimir/poller.lock"), "lock path leaked");
+  assert.ok(!serialized.includes(config.botToken), "bot token leaked");
+  assert.ok(!serialized.includes(config.chatId), "raw chat id leaked");
+});
+
+test("snapshot reports instanceLock as null when no lock is held or pid is invalid", () => {
+  assert.equal(buildStatusSnapshot(config, status(), 1_060_000).instanceLock, null);
+  assert.equal(
+    buildStatusSnapshot(
+      config,
+      status({ lockPid: null, lockHostname: "stale-host", lockAcquiredAt: new Date(1_000_000).toISOString() }),
+      1_060_000,
+    ).instanceLock,
+    null,
+  );
+  assert.equal(
+    buildStatusSnapshot(
+      config,
+      status({ lockPid: 0, lockHostname: "zero-pid" }),
+      1_060_000,
+    ).instanceLock,
+    null,
+  );
+  assert.equal(
+    buildStatusSnapshot(
+      config,
+      status({ lockPid: -7, lockHostname: "neg-pid" }),
+      1_060_000,
+    ).instanceLock,
+    null,
+  );
+});
+
+test("instanceLock handles clock skew, missing/corrupt timestamps, and redacts secret hostnames", () => {
+  // Future acquiredAt (clock skew) clamps to 0 instead of reporting negative age.
+  assert.equal(computeLockAgeMs("2026-10-17T12:05:00.000Z", Date.parse("2026-10-17T12:00:00.000Z")), 0);
+  // Corrupt or missing acquiredAt produces null age rather than NaN.
+  assert.equal(computeLockAgeMs("not-a-timestamp", 1_060_000), null);
+  assert.equal(computeLockAgeMs("", 1_060_000), null);
+  assert.equal(computeLockAgeMs(null, 1_060_000), null);
+
+  // Hostname containing a secret token, chat id, newlines, or excessive length is scrubbed and bounded.
+  const hostileHost = `host-\n${config.botToken}-${config.chatId}-${"x".repeat(400)}`;
+  const snapshot = buildStatusSnapshot(
+    config,
+    status({
+      lockPid: 999,
+      lockHostname: hostileHost,
+      lockAcquiredAt: "not-a-date",
+    }),
+    1_060_000,
+  );
+
+  assert.equal(snapshot.instanceLock.pid, 999);
+  assert.equal(snapshot.instanceLock.ageMs, null);
+  assert.ok(snapshot.instanceLock.hostname.length <= MAX_LOCK_HOSTNAME_CHARS);
+  assert.ok(!snapshot.instanceLock.hostname.includes("\n"));
+  assert.ok(!snapshot.instanceLock.hostname.includes(config.botToken));
+  assert.ok(!snapshot.instanceLock.hostname.includes(config.chatId));
+
+  // Legacy caller providing only lockPid without hostname/acquiredAt remains valid.
+  const pidOnly = buildInstanceLockSnapshot({ pid: 1234 }, 1_060_000);
+  assert.deepEqual(pidOnly, { pid: 1234, hostname: null, ageMs: null });
+});
+
+test("poller persists instanceLock owner and age into status.json and clears on stop", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "mimir-poller-lock-status-"));
+  const cursorFile = path.join(dir, "cursor.json");
+  const statusFile = path.join(dir, "status.json");
+  const lockFile = path.join(dir, "poller.lock");
+  const poller = createPoller({
+    config: {
+      ...config,
+      cursorFile,
+      statusFile,
+      lockFile,
+      pollIntervalMs: 60_000,
+    },
+    server: {
+      getHealth: async () => ({ status: "healthy", oldestLedger: 4_000, latestLedger: 5_000 }),
+      getEvents: async () => ({ events: [], latestLedger: 5_000 }),
+    },
+    send: async () => undefined,
+  });
+
+  let stopped = false;
+  try {
+    await poller.start();
+    const runningOnDisk = JSON.parse(await readFile(statusFile, "utf8"));
+    assert.ok(runningOnDisk.instanceLock !== null);
+    assert.equal(runningOnDisk.instanceLock.pid, process.pid);
+    assert.equal(typeof runningOnDisk.instanceLock.hostname, "string");
+    assert.ok(runningOnDisk.instanceLock.hostname.length > 0);
+    assert.equal(typeof runningOnDisk.instanceLock.ageMs, "number");
+    assert.ok(runningOnDisk.instanceLock.ageMs >= 0);
+
+    await poller.shutdown();
+    stopped = true;
+    const stoppedOnDisk = JSON.parse(await readFile(statusFile, "utf8"));
+    assert.equal(stoppedOnDisk.instanceLock, null);
+  } finally {
+    if (!stopped) await poller.shutdown();
     await rm(dir, { recursive: true, force: true });
   }
 });

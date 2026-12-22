@@ -134,6 +134,11 @@ During graceful shutdown, the health server transitions readiness to `false` (HT
     "lastRestartGap": null,            // { at, source, cursorLedger, oldestLedger, missedLedgers } or null
     "pendingFlush": false,
     "lastFlushAt": "2026-10-19T09:59:55.000Z",
+    "instanceLock": {                  // optional v1 field; null when no lock is held
+      "pid": 12345,                    // lock owner process id
+      "hostname": "mimir-bot-01",      // redacted, bounded hostname, or null
+      "ageMs": 3720000                 // ms since lock acquisition, or null
+    },
     "targets": [
       {
         "source": "market",

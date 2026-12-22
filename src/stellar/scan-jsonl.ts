@@ -1,3 +1,4 @@
+import { eventKey, type DedupableEvent } from "../dedup.js";
 import type { DecodedEvent } from "./decode.js";
 import { eventHistogram, scanJsonReplacer } from "./events.js";
 import { validateLedgerRange, type LedgerRange } from "./ledger-range.js";
@@ -1241,3 +1242,139 @@ export function formatArchiveCoverageReport(report: ArchiveCoverageReport): stri
 export const renderArchiveCoverageReport = formatArchiveCoverageReport;
 export const formatCoverageReport = formatArchiveCoverageReport;
 export const renderCoverageReport = formatArchiveCoverageReport;
+
+/** Default cap on simultaneously buffered events during streaming JSONL diff. */
+export const DEFAULT_MAX_SCAN_DIFF_BUFFERED_EVENTS = 10_000;
+
+/**
+ * Thrown when streaming JSONL diff exceeds the configured in-memory event
+ * buffer cap (for example, a single ledger or out-of-order archive larger than
+ * `maxBufferedEvents`).
+ */
+export class ScanDiffMemoryLimitError extends Error {
+  readonly maxBufferedEvents: number;
+  readonly observedBufferedEvents: number;
+
+  constructor(maxBufferedEvents: number, observedBufferedEvents: number) {
+    super(
+      `JSONL scan-diff exceeded max buffered events limit (${observedBufferedEvents} > ${maxBufferedEvents})`,
+    );
+    this.name = "ScanDiffMemoryLimitError";
+    this.maxBufferedEvents = maxBufferedEvents;
+    this.observedBufferedEvents = observedBufferedEvents;
+  }
+}
+
+/**
+ * Thrown when a JSONL archive line cannot be parsed into a valid event record
+ * with a canonical {@link eventKey} and safe-integer ledger.
+ */
+export class ScanDiffRecordError extends Error {
+  readonly lineNumber: number;
+  readonly source?: string;
+
+  constructor(message: string, lineNumber: number, source?: string) {
+    const where = source ? ` in ${source}` : "";
+    super(`Invalid JSONL record at line ${lineNumber}${where}: ${message}`);
+    this.name = "ScanDiffRecordError";
+    this.lineNumber = lineNumber;
+    if (source !== undefined) this.source = source;
+  }
+}
+
+export interface StreamedScanJsonlEvent {
+  /** Canonical event identity derived via {@link eventKey}. */
+  key: string;
+  ledger: number;
+  lineNumber: number;
+  event: Record<string, unknown>;
+}
+
+/**
+ * Stream validated event records from a JSONL capture using a bounded line
+ * buffer ({@link streamBoundedJsonlLines}). Validates optional leading
+ * `{ type: "schema" }` headers, skips `{ type: "summary" }` records, and
+ * derives each event's canonical identity with {@link eventKey}.
+ */
+export async function* streamScanJsonlEvents(
+  chunks: AsyncIterable<Buffer | Uint8Array | string>,
+  options: BoundedJsonlStreamOptions & { acceptedVersions?: readonly number[] } = {},
+): AsyncGenerator<StreamedScanJsonlEvent, void, unknown> {
+  let recordIndex = 0;
+
+  for await (const { line, lineNumber } of streamBoundedJsonlLines(chunks, options)) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch (err) {
+      throw new ScanDiffRecordError(
+        `invalid JSON (${(err as Error).message})`,
+        lineNumber,
+        options.source,
+      );
+    }
+    if (!isRecord(parsed)) {
+      throw new ScanDiffRecordError("expected a JSON object", lineNumber, options.source);
+    }
+
+    const recordType = parsed.type;
+    if (recordIndex === 0 && recordType === "schema") {
+      if (typeof parsed.format !== "string") {
+        throw new UnsupportedArchiveSchemaError({
+          code: "INCOMPATIBLE_SCHEMA_FORMAT",
+          foundVersion: parsed.format,
+          message: "Scan JSONL schema header must include a format",
+        });
+      }
+      negotiateArchiveSchemaVersion({
+        format: parsed.format,
+        mode: "read",
+        requestedVersion: parsed.schemaVersion,
+        ...(options.acceptedVersions !== undefined
+          ? { acceptedVersions: options.acceptedVersions }
+          : {}),
+      });
+      if (parsed.format !== SCAN_JSONL_SCHEMA_FORMAT) {
+        throw new UnsupportedArchiveSchemaError({
+          code: "INCOMPATIBLE_SCHEMA_FORMAT",
+          foundVersion: parsed.format,
+          message: `Incompatible scan JSONL format "${parsed.format}"`,
+        });
+      }
+      recordIndex += 1;
+      continue;
+    }
+
+    recordIndex += 1;
+    if (recordType === "summary") {
+      continue;
+    }
+    if (recordType !== undefined && recordType !== "event") {
+      throw new ScanDiffRecordError(
+        `unexpected record type ${JSON.stringify(recordType)}`,
+        lineNumber,
+        options.source,
+      );
+    }
+
+    const ledger = parsed.ledger;
+    if (typeof ledger !== "number" || !Number.isSafeInteger(ledger) || ledger < 0) {
+      throw new ScanDiffRecordError(
+        "missing or invalid non-negative safe-integer ledger",
+        lineNumber,
+        options.source,
+      );
+    }
+
+    const key = eventKey(parsed as DedupableEvent);
+    if (key === null) {
+      throw new ScanDiffRecordError(
+        "cannot derive canonical event identity (missing id/eventId or txHash+topic)",
+        lineNumber,
+        options.source,
+      );
+    }
+
+    yield { key, ledger, lineNumber, event: parsed };
+  }
+}

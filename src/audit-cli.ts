@@ -8,12 +8,10 @@
  * Needs no Telegram or RPC credentials: it reads a local JSONL file and exits.
  */
 
-import { pathToFileURL } from "node:url";
-
+import { isDirectExecution } from "./cli.js";
 import { runAuditCli } from "./stellar/events.js";
 
-const invokedPath = process.argv[1];
-if (invokedPath && import.meta.url === pathToFileURL(invokedPath).href) {
+if (isDirectExecution(import.meta.url)) {
   runAuditCli().catch((err: unknown) => {
     console.error(err instanceof Error ? err.message : err);
     process.exit(1);

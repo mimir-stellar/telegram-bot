@@ -38,9 +38,9 @@
 import { createHash } from "node:crypto";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { pathToFileURL } from "node:url";
-
 import { nativeToScVal, xdr } from "@stellar/stellar-sdk";
+
+import { EXIT_USAGE, isDirectExecution } from "../cli.js";
 
 import {
   MOCK_MARKET_CONTRACT_ID,
@@ -839,7 +839,7 @@ async function main(): Promise<void> {
   const parsed = parseMockCli(process.argv);
   if (!parsed.ok) {
     console.error(`[mock-rpc] ${parsed.error}`);
-    process.exit(2);
+    process.exit(EXIT_USAGE);
   }
   const { port, malformed, ...failures } = parsed.options;
 
@@ -866,8 +866,7 @@ async function main(): Promise<void> {
 }
 
 // Only when executed directly, not when imported by tests or the runner.
-const invokedPath = process.argv[1];
-if (invokedPath && import.meta.url === pathToFileURL(invokedPath).href) {
+if (isDirectExecution(import.meta.url)) {
   main().catch((err: unknown) => {
     console.error(`[mock-rpc] failed to start: ${err instanceof Error ? err.message : String(err)}`);
     process.exit(1);

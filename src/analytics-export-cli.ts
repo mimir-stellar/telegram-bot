@@ -16,9 +16,9 @@
  */
 
 import { stat, writeFile } from "node:fs/promises";
-import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
+import { isDirectExecution } from "./cli.js";
 import { buildAnalyticsSummary, serializeAnalyticsSummary } from "./stellar/analytics-export.js";
 import { readArchive } from "./stellar/archive.js";
 import type { VolumeBucketUnit } from "./stellar/volume-series.js";
@@ -95,8 +95,7 @@ export async function runAnalyticsExportCli(
   }
 }
 
-const invokedPath = process.argv[1];
-if (invokedPath && import.meta.url === pathToFileURL(invokedPath).href) {
+if (isDirectExecution(import.meta.url)) {
   void runAnalyticsExportCli().then((code) => {
     if (code !== 0) process.exit(code);
   });

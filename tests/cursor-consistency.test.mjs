@@ -435,7 +435,7 @@ test("`cursor check` usage errors and the updated usage line", async () => {
   await withTempDataDir(async (data) => {
     await writeFile(data.file("cursor.json"), `${JSON.stringify(CLEAN_CURSOR)}\n`);
     const noArchive = await runCli(["check", "--file", "cursor.json"], data.root);
-    assert.equal(noArchive.code, 1);
+    assert.equal(noArchive.code, 4);
     assert.match(noArchive.stderr, /check requires --archive PATH/);
 
     const missing = await runCli(["check", "--file", "cursor.json", "--archive", "nope"], data.root);
@@ -443,14 +443,15 @@ test("`cursor check` usage errors and the updated usage line", async () => {
     assert.match(missing.stderr, /archive not found/);
 
     const dup = await runCli(["check", "--archive", "a", "--archive", "b"], data.root);
-    assert.equal(dup.code, 1);
+    assert.equal(dup.code, 4);
     assert.match(dup.stderr, /duplicate --archive option/);
 
     const noId = await runCli(["check", "--archive", "a", "--market-contract"], data.root);
+    assert.equal(noId.code, 4);
     assert.match(noId.stderr, /--market-contract requires a contract id/);
 
     const usage = await runCli(["verify"], data.root);
-    assert.equal(usage.code, 1);
+    assert.equal(usage.code, 4);
     assert.match(usage.stderr, /<inspect\|backup\|restore\|history\|preview\|check\|migrate>/);
   }, "mimir-cursor-check-");
 });

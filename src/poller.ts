@@ -96,6 +96,7 @@ import {
   InstanceLockError,
   type InstanceLockHandle,
 } from "./instanceLock.js";
+import { forcedSignalExitCode } from "./exitCodes.js";
 import {
   clip,
   explorerKeyboard,
@@ -380,6 +381,10 @@ export interface PollerStatus {
   lockFile: string | null;
   /** Pid recorded in the lock while this process holds it. */
   lockPid: number | null;
+  /** Hostname recorded in the lock while this process holds it. */
+  lockHostname?: string | null;
+  /** ISO-8601 acquisition timestamp recorded in the lock while this process holds it. */
+  lockAcquiredAt?: string | null;
   /** In-memory cursor state is newer than the persisted file. */
   pendingFlush: boolean;
   lastFlushAt: number | null;
@@ -769,6 +774,10 @@ const CONSECUTIVE_FAILURE_THRESHOLDS = [5, 10, 25, 50, 100];
 export interface PollerDeps {
   config: BotConfig;
   server: rpc.Server;
+  /** Test-only observation point after a state-write boundary; throw to inject a crash. */
+  onStateWriteCheckpoint?: (
+    checkpoint: "cursor-temp-written" | "cursor-renamed" | "backup-copied" | "backup-metadata-renamed",
+  ) => void | Promise<void>;
   /**
    * Optional metrics registry. When provided, the poller increments counters
    * on every observable event. When absent (e.g. in tests that don't need it),
@@ -2460,6 +2469,8 @@ export function createPoller(deps: PollerDeps) {
     ledgerCache: { hits: 0, misses: 0 },
     lockFile: null,
     lockPid: null,
+    lockHostname: null,
+    lockAcquiredAt: null,
     pendingFlush: false,
     lastFlushAt: null,
     suppressedLogs: 0,
@@ -2515,6 +2526,10 @@ export function createPoller(deps: PollerDeps) {
   let inFlight = false;
   let resumePending = false;
   let instanceLock: InstanceLockHandle | null = null;
+  /** Minimal SIGINT/SIGTERM handlers installed as soon as the lock is held,
+   *  before the full shutdown handlers exist in index.ts. Detached by
+   *  detachEarlySignalHandlers() once the full path is wired. */
+  let earlySignalHandlers: { SIGINT: () => void; SIGTERM: () => void } | null = null;
   /** Set when load migrates a legacy file so the first save rewrites disk ASAP. */
   let pendingRewrite = false;
   let countersDirty = false;
@@ -2530,6 +2545,8 @@ export function createPoller(deps: PollerDeps) {
     if (!lock) return;
     instanceLock = null;
     status.lockPid = null;
+    status.lockHostname = null;
+    status.lockAcquiredAt = null;
     await lock.release();
     console.log(`[poller] instance lock released`);
   }
@@ -2927,12 +2944,15 @@ export function createPoller(deps: PollerDeps) {
       // that sends the next start back to the beginning of the retained window.
       const tmp = `${config.cursorFile}.tmp`;
       await writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+      await deps.onStateWriteCheckpoint?.("cursor-temp-written");
       await rename(tmp, config.cursorFile);
+      await deps.onStateWriteCheckpoint?.("cursor-renamed");
       // Copy the committed file to the backup. `copyFile` is not atomic
       // cross-filesystem, but the backup is always at least one generation
       // older than the primary — a crash here leaves the primary intact.
       const backupFile = `${config.cursorFile}.bak`;
       await copyFile(config.cursorFile, backupFile);
+      await deps.onStateWriteCheckpoint?.("backup-copied");
       try {
         const meta: CursorBackupMetadata = {
           version: payload.version,
@@ -2947,6 +2967,7 @@ export function createPoller(deps: PollerDeps) {
           ),
         };
         await writeBackupMetadata(config.cursorFile, meta);
+        await deps.onStateWriteCheckpoint?.("backup-metadata-renamed");
       } catch (metaErr) {
         Logger.warn("poller", `[poller] could not persist backup metadata: ${errorMessage(metaErr)}`);
       }
@@ -3008,7 +3029,10 @@ export function createPoller(deps: PollerDeps) {
     // In-memory auditing still works; there is simply nowhere to persist to.
     if (typeof config.auditFile !== "string" || config.auditFile === "") return;
     try {
-      await appendAuditFile(config.auditFile, pending);
+      await appendAuditFile(config.auditFile, pending, {
+        maxBytes: config.auditFileMaxBytes,
+        maxGenerations: config.auditFileMaxGenerations,
+      });
     } catch (err) {
       console.error(`[poller] could not append audit log: ${errorMessage(err)}`);
     }
@@ -4282,6 +4306,8 @@ export function createPoller(deps: PollerDeps) {
         instanceLock = await acquireInstanceLock(lockFile);
         status.lockFile = instanceLock.path;
         status.lockPid = instanceLock.payload.pid;
+        status.lockHostname = instanceLock.payload.hostname;
+        status.lockAcquiredAt = instanceLock.payload.acquiredAt;
         console.log(
           `[poller] instance lock acquired pid=${instanceLock.payload.pid} file=${instanceLock.path}`,
         );
@@ -4293,103 +4319,163 @@ export function createPoller(deps: PollerDeps) {
         console.warn(`[poller] could not take instance lock at ${lockFile}: ${errorMessage(err)}`);
       }
 
-      await loadCursors();
-      await loadCounters();
-      // Parked sends from the previous run are part of this run's work.
-      await deadLetter.load();
-      refreshDeadLetterStatus();
-
-      if (digestCheckpoint && digestScheduler) {
-        await digestCheckpoint.load();
-        await digestScheduler.start();
-      }
-
-      // Recover which notifications may already have been sent: an intent
-      // without a matching done means a crash happened between sendMessage and
-      // the cursor commit. Treat them as committed so a restart never duplicates
-      // them (the existing lossy cursor-commit policy).
-      if (sendJournal) {
-        const recoveryContext = {
-          resolveRouteChatId: (s: string) =>
-            resolveRouteChatId(config, s === "market" || s === "squad" ? s : undefined),
-          networkPassphrase: config.networkPassphrase,
+      // Install minimal SIGINT/SIGTERM handling as soon as the lock is held.
+      // The full drain handlers in index.ts are only installed at the end of
+      // main(), after bot.start() and registerCommands() — a signal arriving
+      // in that window would otherwise take Node's default action and kill
+      // the process without releasing the lock file. These early handlers
+      // release the lock and exit; index.ts detaches them via
+      // detachEarlySignalHandlers() once the full shutdown path is wired.
+      // Only installed when the lock was actually acquired (acquireInstanceLock
+      // can fail non-fatally on an unwritable data dir; nothing to release then).
+      if (instanceLock !== null) {
+        earlySignalHandlers = {
+          SIGINT: () => {
+            Logger.info(
+              "shutdown",
+              `[shutdown] SIGINT received during startup; releasing instance lock`,
+              { signal: "SIGINT", early: true },
+            );
+            void releaseInstanceLock()
+              .catch((releaseErr) => {
+                console.error(
+                  `[poller] early lock release failed: ${errorMessage(releaseErr)}`,
+                );
+              })
+              .finally(() => process.exit(forcedSignalExitCode("SIGINT")));
+          },
+          SIGTERM: () => {
+            Logger.info(
+              "shutdown",
+              `[shutdown] SIGTERM received during startup; releasing instance lock`,
+              { signal: "SIGTERM", early: true },
+            );
+            void releaseInstanceLock()
+              .catch((releaseErr) => {
+                console.error(
+                  `[poller] early lock release failed: ${errorMessage(releaseErr)}`,
+                );
+              })
+              .finally(() => process.exit(forcedSignalExitCode("SIGTERM")));
+          },
         };
-        const { valid, orphaned } = await sendJournal.classifyPending(recoveryContext);
-        for (const entry of valid) {
-          maybeSent.add(entry.id);
+        process.on("SIGINT", earlySignalHandlers.SIGINT);
+        process.on("SIGTERM", earlySignalHandlers.SIGTERM);
+      }
+
+      try {
+        await loadCursors();
+        await loadCounters();
+        // Parked sends from the previous run are part of this run's work.
+        await deadLetter.load();
+        refreshDeadLetterStatus();
+
+        if (digestCheckpoint && digestScheduler) {
+          await digestCheckpoint.load();
+          await digestScheduler.start();
         }
-        if (orphaned.length > 0) {
-          if (deps.onOrphanedJournalEntry) {
-            const recovered = await sendJournal.recoverOrphans(
-              recoveryContext,
-              deps.onOrphanedJournalEntry,
-            );
-            for (const entry of recovered.reroutedEntries) {
-              maybeSent.add(entry.id);
-            }
-            Logger.warn(
-              "poller",
-              `recovered ${orphaned.length} orphaned send-journal entries ` +
-                `(discarded=${recovered.discarded}, rerouted=${recovered.rerouted})`,
-            );
-          } else {
-            Logger.warn(
-              "poller",
-              `skipped ${orphaned.length} orphaned send-journal entr${orphaned.length === 1 ? "y" : "ies"} ` +
-                `(requires explicit discard or reroute decision): ` +
-                orphaned.map((o) => `${o.entry.id}:${o.reason}`).join(", "),
-            );
+
+        // Recover which notifications may already have been sent: an intent
+        // without a matching done means a crash happened between sendMessage and
+        // the cursor commit. Treat them as committed so a restart never duplicates
+        // them (the existing lossy cursor-commit policy).
+        if (sendJournal) {
+          const recoveryContext = {
+            resolveRouteChatId: (s: string) =>
+              resolveRouteChatId(config, s === "market" || s === "squad" ? s : undefined),
+            networkPassphrase: config.networkPassphrase,
+          };
+          const { valid, orphaned } = await sendJournal.classifyPending(recoveryContext);
+          for (const entry of valid) {
+            maybeSent.add(entry.id);
           }
+          if (orphaned.length > 0) {
+            if (deps.onOrphanedJournalEntry) {
+              const recovered = await sendJournal.recoverOrphans(
+                recoveryContext,
+                deps.onOrphanedJournalEntry,
+              );
+              for (const entry of recovered.reroutedEntries) {
+                maybeSent.add(entry.id);
+              }
+              Logger.warn(
+                "poller",
+                `recovered ${orphaned.length} orphaned send-journal entries ` +
+                  `(discarded=${recovered.discarded}, rerouted=${recovered.rerouted})`,
+              );
+            } else {
+              Logger.warn(
+                "poller",
+                `skipped ${orphaned.length} orphaned send-journal entr${orphaned.length === 1 ? "y" : "ies"} ` +
+                  `(requires explicit discard or reroute decision): ` +
+                  orphaned.map((o) => `${o.entry.id}:${o.reason}`).join(", "),
+              );
+            }
+          }
+          await sendJournal.compact();
         }
-        await sendJournal.compact();
-      }
 
-      stopped = false;
-      paused = false;
-      status.paused = false;
-      status.stopping = false;
+        stopped = false;
+        paused = false;
+        status.paused = false;
+        status.stopping = false;
 
-      // Persist a migrated schema before the first cycle so a crash mid-poll
-      // still leaves a versioned file behind for the next restart.
-      if (pendingRewrite) {
-        await saveCursors("migration");
-      }
-      status.running = true;
-      status.startedAt = now();
-      status.targets = [...state.values()].map((t) => ({ ...t }));
-      Logger.info(
-        "poller",
-        `[poller] watching market=${config.marketContractId} (${config.marketContractVersion}) ` +
-          `squad=${config.squadContractId} (${config.squadContractVersion}) ` +
-          `every ${config.pollIntervalMs}ms`,
-        {
-          action: "start",
-          marketContractId: config.marketContractId,
-          squadContractId: config.squadContractId,
-          pollIntervalMs: config.pollIntervalMs,
-        },
-      );
-      // Flag unsupported contract version combinations before live polling begins.
-      const unsupported = validateDecoderCombinations(targets);
-      for (const flag of unsupported) {
-        Logger.warn(
+        // Persist a migrated schema before the first cycle so a crash mid-poll
+        // still leaves a versioned file behind for the next restart.
+        if (pendingRewrite) {
+          await saveCursors("migration");
+        }
+        status.running = true;
+        status.startedAt = now();
+        status.targets = [...state.values()].map((t) => ({ ...t }));
+        Logger.info(
           "poller",
-          `[poller] unsupported contract version combination: source=${flag.source} version=${flag.version} fallback=${flag.fallbackVersion}; ${flag.reason}`,
+          `[poller] watching market=${config.marketContractId} (${config.marketContractVersion}) ` +
+            `squad=${config.squadContractId} (${config.squadContractVersion}) ` +
+            `every ${config.pollIntervalMs}ms`,
           {
-            action: "unsupported_contract_version",
-            source: flag.source,
-            version: flag.version,
-            normalizedVersion: flag.normalizedVersion,
-            contractId: flag.contractId,
-            fallbackVersion: flag.fallbackVersion,
-            reason: flag.reason,
+            action: "start",
+            marketContractId: config.marketContractId,
+            squadContractId: config.squadContractId,
+            pollIntervalMs: config.pollIntervalMs,
           },
         );
-      }
+        // Flag unsupported contract version combinations before live polling begins.
+        const unsupported = validateDecoderCombinations(targets);
+        for (const flag of unsupported) {
+          Logger.warn(
+            "poller",
+            `[poller] unsupported contract version combination: source=${flag.source} version=${flag.version} fallback=${flag.fallbackVersion}; ${flag.reason}`,
+            {
+              action: "unsupported_contract_version",
+              source: flag.source,
+              version: flag.version,
+              normalizedVersion: flag.normalizedVersion,
+              contractId: flag.contractId,
+              fallbackVersion: flag.fallbackVersion,
+              reason: flag.reason,
+            },
+          );
+        }
 
-      await persistStatus();
-      await flushAudit();
-      void loop();
+        await persistStatus();
+        await flushAudit();
+        void loop();
+      } catch (err) {
+        // Any failure after the lock is held but before the full shutdown path
+        // is installed must not leave the lock file behind for the next start.
+        // Release it (idempotent) and detach the early handlers before letting
+        // the error propagate to main().catch, which logs and exits.
+        if (earlySignalHandlers) {
+          process.off("SIGINT", earlySignalHandlers.SIGINT);
+          process.off("SIGTERM", earlySignalHandlers.SIGTERM);
+          earlySignalHandlers = null;
+        }
+        await releaseInstanceLock().catch((releaseErr) => {
+          console.error(`[poller] lock release after startup failure failed: ${errorMessage(releaseErr)}`);
+        });
+        throw err;
+      }
     },
 
     /**
@@ -4449,10 +4535,11 @@ export function createPoller(deps: PollerDeps) {
       if (digestCheckpoint) {
         await digestCheckpoint.flush();
       }
+      const releasePromise = releaseInstanceLock();
       // Best-effort: the process may be exiting, but a final snapshot that says
-      // `running: false` is what tells a supervisor the stop was deliberate.
+      // `running: false` (and `instanceLock: null`) tells a supervisor the stop was deliberate.
       void persistStatus();
-      await releaseInstanceLock();
+      await releasePromise;
     },
 
     /**
@@ -4522,8 +4609,8 @@ export function createPoller(deps: PollerDeps) {
       }
 
       status.running = false;
-      await persistStatus();
       await releaseInstanceLock();
+      await persistStatus();
       return { drained, flushed, waitedMs: Math.max(0, now() - startedAt) };
     },
 
@@ -4549,6 +4636,10 @@ export function createPoller(deps: PollerDeps) {
     /** Bounded recent canonical event summaries retained in memory for `/events`. */
     recentEvents(): readonly CanonicalEventSummary[] {
       return recentEvents.list();
+    },
+
+    recentClaimEvents(): readonly DecodedEvent[] {
+      return recentEvents.claimEvents();
     },
 
     /**
@@ -4602,6 +4693,18 @@ export function createPoller(deps: PollerDeps) {
         status.startedAt = Date.now();
       }
       await cycle();
+    },
+
+    /**
+     * Remove the minimal SIGINT/SIGTERM handlers installed as soon as the lock
+     * was held in start(). Called by index.ts once the full shutdown path is
+     * wired, so the early handlers do not bypass the graceful drain.
+     */
+    detachEarlySignalHandlers(): void {
+      if (!earlySignalHandlers) return;
+      process.off("SIGINT", earlySignalHandlers.SIGINT);
+      process.off("SIGTERM", earlySignalHandlers.SIGTERM);
+      earlySignalHandlers = null;
     },
   };
 }

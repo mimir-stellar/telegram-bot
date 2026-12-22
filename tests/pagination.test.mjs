@@ -10,6 +10,7 @@ import {
   encodePaginationCallback,
   parsePaginationCallback,
   pageKeyboard,
+  TELEGRAM_CALLBACK_DATA_MAX_BYTES,
 } from "../dist/notifications/pagination.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -36,6 +37,35 @@ describe("encodePaginationCallback", () => {
     assert.ok(Buffer.byteLength(data, "utf8") <= 64);
     assert.match(data, /^pg:v1:claims:0$/);
   });
+
+  it("rejects kinds with ':' or non-ASCII text", () => {
+    assert.throws(() => encodePaginationCallback("claims:extra", 0), RangeError);
+    assert.throws(() => encodePaginationCallback(":claims", 0), RangeError);
+    assert.throws(() => encodePaginationCallback("claim\u00e9s", 0), RangeError);
+    assert.throws(() => encodePaginationCallback("claims\u0000", 0), RangeError);
+    assert.throws(() => encodePaginationCallback("", 0), RangeError);
+  });
+
+  it("rejects pages that are negative or not safe integers", () => {
+    assert.throws(() => encodePaginationCallback("claims", -1), RangeError);
+    assert.throws(() => encodePaginationCallback("claims", 1.5), RangeError);
+    assert.throws(() => encodePaginationCallback("claims", Number.NaN), RangeError);
+    assert.throws(() => encodePaginationCallback("claims", Number.POSITIVE_INFINITY), RangeError);
+    assert.throws(() => encodePaginationCallback("claims", Number.MAX_SAFE_INTEGER + 1), RangeError);
+    assert.throws(() => encodePaginationCallback("claims", "1"), RangeError);
+  });
+
+  it("enforces the 64-byte callback limit at the boundary", () => {
+    const max = TELEGRAM_CALLBACK_DATA_MAX_BYTES;
+    // "pg:v1:" (6) + kind + ":0" (2) => 56-byte kind fits exactly in 64 bytes.
+    const exact = "k".repeat(max - "pg:v1:".length - ":0".length);
+    const data = encodePaginationCallback(exact, 0);
+    assert.equal(Buffer.byteLength(data, "utf8"), max);
+    assert.equal(parsePaginationCallback(data)?.kind, exact);
+
+    const tooLong = "k".repeat(max - "pg:v1:".length - ":0".length + 1);
+    assert.throws(() => encodePaginationCallback(tooLong, 0), RangeError);
+  });
 });
 
 describe("parsePaginationCallback", () => {
@@ -50,6 +80,11 @@ describe("parsePaginationCallback", () => {
     assert.equal(parsePaginationCallback("pg:v1:claims:-1"), null); // negative page
     assert.equal(parsePaginationCallback("pg:v1::0"), null); // empty kind
     assert.equal(parsePaginationCallback("pg:v1:claims:"), null); // empty page
+    assert.equal(parsePaginationCallback("pg:v1:claims:1.5"), null); // non-integer page
+    assert.equal(parsePaginationCallback("pg:v1:claims:9007199254740992"), null); // unsafe page
+    assert.equal(parsePaginationCallback("pg:v1:claim\u00e9s:0"), null); // non-ASCII kind
+    assert.equal(parsePaginationCallback("pg:v1:cl\u0000aims:0"), null); // control char kind
+    assert.equal(parsePaginationCallback("pg:v1:a:b:0"), null); // extra colon
   });
   it("rejects overly long payloads", () => {
     const long = "pg:" + "v1:" + "x".repeat(100) + ":0";
@@ -77,6 +112,10 @@ describe("pageKeyboard", () => {
       encodePaginationCallback(kind, 0),
       encodePaginationCallback(kind, 2),
     ]);
+  });
+  it("rejects an invalid kind or page instead of encoding it", () => {
+    assert.throws(() => pageKeyboard("bad:kind", 1, 3), RangeError);
+    assert.throws(() => pageKeyboard(kind, Number.POSITIVE_INFINITY, 3), RangeError);
   });
 });
 

@@ -5,7 +5,7 @@
  */
 
 import assert from "node:assert/strict";
-import { readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -141,6 +141,53 @@ test("cursor round-trip: a cycle persists version 1 and a restart resumes withou
     const { poller: second } = await loadOnly(cursorFile);
     assert.equal(cursorOf(second, "market"), "9000-1");
     assert.equal(cursorOf(second, "squad"), "9000-2");
+  }));
+
+test("restart recovers a valid cursor at every durable state-write checkpoint", () =>
+  withTempDataDir(async (dir) => {
+    const checkpoints = [
+      ["cursor-temp-written", null],
+      ["cursor-renamed", "9000-1"],
+      ["backup-copied", "9000-1"],
+      ["backup-metadata-renamed", "9000-1"],
+    ];
+    for (const [stopAt, expectedCursor] of checkpoints) {
+      const cursorFile = dir.file(`${stopAt}/cursor.json`);
+      const oldCursor = `${JSON.stringify({
+        version: 1,
+        recoveryGeneration: 1,
+        targets: {
+          market: { cursor: "100-0", lastEventLedger: 100 },
+          squad: { cursor: "200-0", lastEventLedger: 200 },
+        },
+      })}\n`;
+      await mkdir(path.dirname(cursorFile), { recursive: true });
+      await writeFile(cursorFile, oldCursor, "utf8");
+      const first = createPoller({
+        config: baseConfig(cursorFile),
+        server: fakeServer(),
+        send: async () => undefined,
+        onStateWriteCheckpoint: (checkpoint) => {
+          if (checkpoint === stopAt) throw new Error(`simulated process death at ${checkpoint}`);
+        },
+      });
+      await first.start();
+      await waitFor(() => first.status().targets.some((target) => target.cursor?.startsWith("9000-")));
+
+      const raw = await readFile(cursorFile, "utf8");
+      const parsed = JSON.parse(raw);
+      assert.equal(parsed.version, 1, `${stopAt}: primary file remains valid JSON`);
+      if (expectedCursor) {
+        assert.equal(parsed.targets.market.cursor, expectedCursor, `${stopAt}: renamed primary is durable`);
+      } else {
+        assert.equal(parsed.targets.market.cursor, "100-0", `${stopAt}: pre-rename crash keeps prior cursor`);
+      }
+
+      // A committed primary resumes directly. A pre-rename temp file is ignored.
+      const resumed = await loadOnly(cursorFile);
+      assert.equal(cursorOf(resumed.poller, "market"), expectedCursor ?? "100-0");
+      first.stop();
+    }
   }));
 
 test("a stale cursor below the retained floor is rewound while the other target keeps advancing", () =>

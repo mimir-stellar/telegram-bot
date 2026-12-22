@@ -15,7 +15,7 @@
  */
 
 import type { CommandContext, Context } from "grammy";
-import type { BotCommand, UserFromGetMe } from "grammy/types";
+import type { BotCommand, BotFullInfo } from "grammy/types";
 
 import type { AuditLog } from "../audit.js";
 import type { BotConfig } from "../config.js";
@@ -27,6 +27,7 @@ import type { FollowStore } from "../subscriptions/store.js";
 import type { BroadcastStore } from "./broadcast.js";
 import type { PendingDigestWindow } from "../notifications/digest-preview.js";
 import type { CanonicalEventSummary } from "./events.js";
+import type { DecodedEvent } from "../stellar/decode.js";
 
 /** Everything a command handler may need, supplied once by `createBot`. */
 export interface CommandDeps {
@@ -46,7 +47,7 @@ export interface CommandDeps {
    * Pre-populated bot info. When provided (e.g. in tests) grammy skips the
    * getMe() call so `bot.handleUpdate()` works without a real Telegram token.
    */
-  botInfo?: UserFromGetMe | undefined;
+  botInfo?: BotFullInfo | undefined;
   /** Bounded redacted log ring backing /export. Absent = command disabled. */
   logs?: LogCapture | undefined;
   /** In-memory broadcast confirmation store. */
@@ -63,6 +64,8 @@ export interface CommandDeps {
    * digest window is configured.
    */
   digestWindow?: PendingDigestWindow | undefined;
+  /** Decoded claim events in the same bounded window as `/events`. */
+  recentClaimEvents?: () => readonly DecodedEvent[];
   /** Retained canonical event summaries for `/events`. */
   recentEvents?:
     | (() => readonly CanonicalEventSummary[])

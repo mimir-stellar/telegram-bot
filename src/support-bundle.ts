@@ -15,8 +15,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
+import { isDirectExecution } from "./cli.js";
 import { EXIT_ERROR, EXIT_OK } from "./exitCodes.js";
 import { runDoctor, type DoctorReport, type DoctorOptions } from "./doctor-cli.js";
 import type { HealthReport } from "./health.js";
@@ -497,8 +498,7 @@ Tokens, private messages and complete environment dumps are never included.
   process.exit(bundle.doctor?.ok === false ? EXIT_ERROR : EXIT_OK);
 }
 
-const invokedPath = process.argv[1];
-if (invokedPath && import.meta.url === pathToFileURL(path.resolve(invokedPath)).href) {
+if (isDirectExecution(import.meta.url)) {
   main().catch((err: unknown) => {
     console.error(`[support-bundle] unexpected error: ${errorSummary(err)}`);
     process.exit(EXIT_ERROR);

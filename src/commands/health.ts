@@ -19,6 +19,10 @@ function ago(timestamp: number | null, nowMs: number = Date.now()): string {
   return `${Math.round(seconds / 3600)}h ago`;
 }
 
+function escapeCodeSpan(text: string): string {
+  return text.replace(/[\\`]/g, "\\$&");
+}
+
 export function healthMessage(
   config: BotConfig,
   status: PollerStatus,
@@ -28,7 +32,7 @@ export function healthMessage(
   const statusLabel = report.status.toUpperCase();
 
   const lines: string[] = [
-    `*Health* — ${escapeMd(statusLabel)} on Stellar ${networkLabel(config)}`,
+    `*Health* — ${escapeMd(statusLabel)} on Stellar ${escapeMd(networkLabel(config))}`,
     "",
     `Status: \`${report.status}\` \\(${report.ok ? "ok" : "action required"}\\)`,
     `Poller: ${report.poller.running ? "running" : "stopped"}`,
@@ -45,9 +49,9 @@ export function healthMessage(
 
   for (const target of report.poller.targets) {
     lines.push(
-      `· mimir\\-${target.source} \`${target.contractId}\``,
+      `· mimir\\-${escapeMd(target.source)} \`${escapeCodeSpan(target.contractId)}\``,
       `  last event ledger: ${target.lastEventLedger ?? "none seen"}`,
-      `  cursor: \`${target.cursorPreview ?? "none (cold start)"}\``,
+      `  cursor: \`${escapeCodeSpan(target.cursorPreview ?? "none (cold start)")}\``,
     );
     if (target.cursorStale) {
       lines.push(
@@ -58,7 +62,7 @@ export function healthMessage(
     }
     if (target.gapLedgers > 0) {
       lines.push(
-        `  restart gap: ${target.gapLedgers} ledger(s) unrecoverable at the last recovery`,
+        `  restart gap: ${target.gapLedgers} ledger\\(s\\) unrecoverable at the last recovery`,
       );
     }
     if (target.cursorUnreadable) {
