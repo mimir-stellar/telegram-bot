@@ -15,7 +15,7 @@
  */
 
 import type { CommandContext, Context } from "grammy";
-import type { BotCommand, UserFromGetMe } from "grammy/types";
+import type { BotCommand, BotFullInfo } from "grammy/types";
 
 import type { AuditLog } from "../audit.js";
 import type { BotConfig } from "../config.js";
@@ -47,7 +47,7 @@ export interface CommandDeps {
    * Pre-populated bot info. When provided (e.g. in tests) grammy skips the
    * getMe() call so `bot.handleUpdate()` works without a real Telegram token.
    */
-  botInfo?: UserFromGetMe | undefined;
+  botInfo?: BotFullInfo | undefined;
   /** Bounded redacted log ring backing /export. Absent = command disabled. */
   logs?: LogCapture | undefined;
   /** In-memory broadcast confirmation store. */

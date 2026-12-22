@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 
 import { isDirectExecution } from "./cli.js";
 
+export const SCAN_DIFF_SCHEMA_VERSION = 1;
+
 export interface ScanEvent {
   id: string;
   ledger: number;
@@ -178,6 +180,24 @@ export function formatDiffs(diffs: EventDiff[]): string {
   return lines.join("\n") + "\n";
 }
 
+/**
+ * Render diffs as the versioned JSON document described by
+ * docs/schemas/scan-diff.schema.json. A field side that is `undefined` (absent
+ * from that report) is omitted, while a real `null` is kept.
+ */
+export function formatDiffsJson(
+  diffs: EventDiff[],
+  paths: { before: string; after: string },
+): string {
+  const doc = {
+    schemaVersion: SCAN_DIFF_SCHEMA_VERSION,
+    before: paths.before,
+    after: paths.after,
+    diffs,
+  };
+  return JSON.stringify(doc, (_key, value) => (typeof value === "bigint" ? value.toString() : value), 2) + "\n";
+}
+
 function formatValue(value: unknown): string {
   if (value === undefined) {
     return "<undefined>";
@@ -210,11 +230,13 @@ function parseReport(raw: string, label: string): ScanReport {
 }
 
 export function main(argv: string[] = process.argv.slice(2)): number {
-  if (argv.length !== 2) {
-    process.stderr.write("Usage: scan-diff <before.json> <after.json>\n");
+  const json = argv.includes("--json");
+  const paths = argv.filter((arg) => arg !== "--json");
+  if (paths.length !== 2 || paths.some((arg) => arg.startsWith("-"))) {
+    process.stderr.write("Usage: scan-diff <before.json> <after.json> [--json]\n");
     return 2;
   }
-  const [beforePath, afterPath] = argv;
+  const [beforePath, afterPath] = paths;
   let beforeReport: ScanReport;
   let afterReport: ScanReport;
   try {
@@ -226,7 +248,11 @@ export function main(argv: string[] = process.argv.slice(2)): number {
   }
 
   const diffs = diffScans(beforeReport, afterReport);
-  process.stdout.write(formatDiffs(diffs));
+  process.stdout.write(
+    json
+      ? formatDiffsJson(diffs, { before: beforePath!, after: afterPath! })
+      : formatDiffs(diffs),
+  );
   return diffs.length === 0 ? 0 : 1;
 }
 

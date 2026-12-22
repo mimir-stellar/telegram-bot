@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "scan-diff.v1.schema.json",
+  "title": "Scan diff v1",
+  "description": "Version 1 of the scan-diff JSON output (npm run scan-diff -- <before.json> <after.json> --json, formatDiffsJson). before and after at the root are the report paths exactly as given on the command line. diffs is sorted by ledger, then id, and is empty when the reports match. Bigint values, and amounts the scan report already stores as decimal strings, are written as decimal strings so values above 2^53 keep their precision; plain JSON numbers stay numbers. In a field change, an absent before or after key means the field did not exist in that report, while null means the field existed with the value null. Fields in this schema are required and typed; additional fields are compatible additions. Removing or changing a declared field's type is breaking and requires a new schemaVersion.",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schemaVersion",
+    "before",
+    "after",
+    "diffs"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "enum": [
+        1
+      ]
+    },
+    "before": {
+      "type": "string"
+    },
+    "after": {
+      "type": "string"
+    },
+    "diffs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "id",
+          "ledger",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "ledger": {
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "added",
+              "removed",
+              "changed"
+            ]
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true,
+              "required": [
+                "field"
+              ],
+              "properties": {
+                "field": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
