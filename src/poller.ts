@@ -4274,7 +4274,12 @@ export function createPoller(deps: PollerDeps) {
       logSampledError("cycle", `[poller] cycle threw: ${errorMessage(err)}`);
       inFlight = false;
     }
-    if (status.consecutiveFailures >= consecutiveFailureExitThreshold) {
+    // Only a host that handles the exit (index.ts) opts into stopping; embedded
+    // pollers without a handler keep cycling as before.
+    if (
+      deps.onPersistentRpcFailure !== undefined &&
+      status.consecutiveFailures >= consecutiveFailureExitThreshold
+    ) {
       stopped = true;
       Logger.error(
         "poller",
