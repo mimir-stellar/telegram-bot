@@ -153,6 +153,8 @@ export const COMMAND_NAMES = [
   "menu",
   "status",
   "events",
+  "activity",
+  "claim",
   "audit",
   "contracts",
   "filters",
@@ -178,6 +180,8 @@ export const COMMAND_DESCRIPTIONS: Readonly<Record<CommandName, string>> = {
   menu: "Show navigation menu",
   status: "Last-seen ledger and watched contracts",
   events: "Recent observed contract events",
+  activity: "Activity summary for retained events",
+  claim: "Recent events for a claim",
   audit: "Operator only: audit report (redacted, bounded)",
   contracts: "Contract ids and explorer links",
   filters: "Active notification filters and routing",
@@ -431,6 +435,58 @@ export interface ResumeMessages {
   stopped: string;
 }
 
+// ── Fee summary templates ─────────────────────────────────────────────────────
+
+/**
+ * Localized labels for the periodic fee-summary digest message.
+ * Dynamic USDC amounts and short addresses are supplied by the caller;
+ * only the structural labels come from the catalogue. Labels are plain text:
+ * the renderer applies MarkdownV2 escaping and bold markers.
+ */
+export interface FeeSummaryTemplates {
+  /** Section heading rendered at the top of the message. */
+  heading: string;
+  /** Rendered when the window contains no fee events. */
+  noFees: string;
+  /** Label for the grand-total USDC line. */
+  totalLabel: string;
+  /** Label for the event-count line. */
+  eventsLabel: string;
+  /** Section heading for the per-contract breakdown. */
+  byContractHeading: string;
+  /** Section heading for the per-recipient breakdown. */
+  byRecipientHeading: string;
+}
+
+// ── Activity summary templates ────────────────────────────────────────────────
+
+/**
+ * Localized labels for the periodic activity-summary digest message.
+ * Counts and formatted timestamps are interpolated by the caller.
+ */
+export interface ActivitySummaryTemplates {
+  /** Section heading rendered at the top of the message. */
+  heading: string;
+  /** Label for the time window line, rendered as "<label>: <from> — <to>". */
+  windowLabel: string;
+  /** Label for claims-created count. */
+  claimsCreatedLabel: string;
+  /** Label for claims-challenged count. */
+  claimsChallengedLabel: string;
+  /** Label for claims-resolved count. */
+  claimsResolvedLabel: string;
+  /** Label for squad-deposit count. */
+  squadDepositsLabel: string;
+  /** Label for squad-withdrawal count. */
+  squadWithdrawalsLabel: string;
+  /** Label for other-event count. */
+  otherLabel: string;
+  /** Label for total-stake USDC. */
+  totalStakeLabel: string;
+  /** Label for total-deposit-volume USDC. */
+  totalDepositVolumeLabel: string;
+}
+
 /** Every localized string the bot can render. */
 export interface Messages {
   helpTitle: string;
@@ -444,6 +500,8 @@ export interface Messages {
   notificationMd: NotificationMarkdownTemplates;
   notificationPlain: NotificationPlainTemplates;
   notificationHtml: NotificationHtmlTemplates;
+  feeSummary: FeeSummaryTemplates;
+  activitySummary: ActivitySummaryTemplates;
   explorerButtonText: string;
   mimirAppButtonText: string;
 }
@@ -564,7 +622,7 @@ export const NOTIFICATION_MD: NotificationMarkdownTemplates = {
     `⚠️ *Event Notification Fallback* \\(${source}\\)\nContract: \`${contract}\` · Ledger: ${ledger}${txPart}\nReason: _${reason}_`,
 
   // ── Preview mode prefix ──────────────────────────────────────────────────
-  previewModePrefix: "🧪 *[PREVIEW MODE]*",
+  previewModePrefix: "🧪 *\\[PREVIEW MODE\\]*",
 
   // ── Channel preview headers ──────────────────────────────────────────────
   channelPreviewMarket: "🧪 *Channel Preview — mimir\\-market*",
@@ -695,6 +753,32 @@ export const NOTIFICATION_PLAIN: NotificationPlainTemplates = {
   },
 };
 
+// ── Fee summary (English) ────────────────────────────────────────────────────
+
+export const FEE_SUMMARY: FeeSummaryTemplates = {
+  heading: "Fee summary",
+  noFees: "No fees in window.",
+  totalLabel: "Total",
+  eventsLabel: "Events",
+  byContractHeading: "By contract",
+  byRecipientHeading: "By recipient",
+};
+
+// ── Activity summary (English) ───────────────────────────────────────────────
+
+export const ACTIVITY_SUMMARY: ActivitySummaryTemplates = {
+  heading: "Activity summary",
+  windowLabel: "Window",
+  claimsCreatedLabel: "Claims created",
+  claimsChallengedLabel: "Claims challenged",
+  claimsResolvedLabel: "Claims resolved",
+  squadDepositsLabel: "Squad deposits",
+  squadWithdrawalsLabel: "Squad withdrawals",
+  otherLabel: "Other events",
+  totalStakeLabel: "Total stake",
+  totalDepositVolumeLabel: "Total deposit volume",
+};
+
 // ── Explorer button (English) ────────────────────────────────────────────────
 
 /** Text shown on the Telegram inline keyboard button for explorer links. */
@@ -710,6 +794,32 @@ export const MIMIR_APP_BUTTON_TEXT = "Open in Mimir";
 // Same shape and MarkdownV2 rules as the English reference strings above.
 // Dynamic values arrive already escaped; static reserved characters are
 // escaped here.
+
+// ── Fee summary (Spanish) ────────────────────────────────────────────────────
+
+const ES_FEE_SUMMARY: FeeSummaryTemplates = {
+  heading: "Resumen de comisiones",
+  noFees: "Sin comisiones en el período.",
+  totalLabel: "Total",
+  eventsLabel: "Eventos",
+  byContractHeading: "Por contrato",
+  byRecipientHeading: "Por destinatario",
+};
+
+// ── Activity summary (Spanish) ───────────────────────────────────────────────
+
+const ES_ACTIVITY_SUMMARY: ActivitySummaryTemplates = {
+  heading: "Resumen de actividad",
+  windowLabel: "Período",
+  claimsCreatedLabel: "Reclamaciones creadas",
+  claimsChallengedLabel: "Reclamaciones impugnadas",
+  claimsResolvedLabel: "Reclamaciones resueltas",
+  squadDepositsLabel: "Depósitos en escuadrón",
+  squadWithdrawalsLabel: "Retiros de escuadrón",
+  otherLabel: "Otros eventos",
+  totalStakeLabel: "Apuesta total",
+  totalDepositVolumeLabel: "Volumen total de depósitos",
+};
 
 const ES_UNKNOWN_COMMAND_MESSAGES: UnknownCommandMessages = {
   withSuggestion: (typed: string, suggestion: string): string =>
@@ -745,6 +855,8 @@ const ES_COMMAND_DESCRIPTIONS: Readonly<Record<CommandName, string>> = {
   menu: "Mostrar el menú de navegación",
   status: "Último ledger visto y contratos vigilados",
   events: "Eventos recientes observados de contratos",
+  activity: "Resumen de actividad de los eventos retenidos",
+  claim: "Eventos recientes de una reclamación",
   audit: "Solo operadores: informe de auditoría (redactado, acotado)",
   contracts: "Ids de contratos y enlaces al explorador",
   filters: "Filtros activos de notificaciones y enrutamiento",
@@ -1231,6 +1343,8 @@ export const EN_MESSAGES: Messages = {
   notificationMd: NOTIFICATION_MD,
   notificationPlain: NOTIFICATION_PLAIN,
   notificationHtml: NOTIFICATION_HTML,
+  feeSummary: FEE_SUMMARY,
+  activitySummary: ACTIVITY_SUMMARY,
   explorerButtonText: EXPLORER_BUTTON_TEXT,
   mimirAppButtonText: MIMIR_APP_BUTTON_TEXT,
 };
@@ -1250,6 +1364,8 @@ export const ES_MESSAGES: Messages = {
   notificationMd: ES_NOTIFICATION_MD,
   notificationPlain: ES_NOTIFICATION_PLAIN,
   notificationHtml: ES_NOTIFICATION_HTML,
+  feeSummary: ES_FEE_SUMMARY,
+  activitySummary: ES_ACTIVITY_SUMMARY,
   explorerButtonText: "Ver en el explorador",
   mimirAppButtonText: "Abrir en Mimir",
 };

@@ -37,6 +37,8 @@ export interface SquadSideFlow {
 }
 
 export interface SquadMarketFlow {
+  /** Emitting contract id; empty string when the event carried none. */
+  contractId: string;
   marketId: number;
   deposits: bigint;
   withdrawals: bigint;
@@ -53,8 +55,12 @@ export interface SquadMarketFlow {
 
 export type SquadFlowsResult = SquadMarketFlow[] & {
   byMarket: Map<number, SquadMarketFlow>;
+  /** Keyed by `${contractId}:${marketId}` so identical market ids on
+   * different squad contracts never merge into one accumulator. */
+  byContractMarket: Map<string, SquadMarketFlow>;
   markets: SquadMarketFlow[];
   get(marketId: number): SquadMarketFlow | undefined;
+  getByContract(contractId: string, marketId: number): SquadMarketFlow | undefined;
   has(marketId: number): boolean;
   size: number;
   totalDeposits: bigint;
@@ -101,6 +107,7 @@ function toSide(val: unknown): number | null {
 }
 
 interface RawEventPayload {
+  contractId?: unknown;
   name?: unknown;
   marketId?: unknown;
   side?: unknown;
@@ -113,9 +120,24 @@ function extractPayload(event: unknown): RawEventPayload | null {
   if (!event || typeof event !== "object") return null;
   const record = event as Record<string, unknown>;
   if ("payload" in record && record.payload && typeof record.payload === "object") {
-    return record.payload as RawEventPayload;
+    const payload = record.payload as RawEventPayload;
+    // The emitting contract id lives on the event meta, not the payload;
+    // carry it down so flows can be scoped per contract. An explicit
+    // payload contractId wins over the meta one.
+    if (payload.contractId === undefined && typeof record.contractId === "string") {
+      return { ...payload, contractId: record.contractId };
+    }
+    return payload;
   }
   return record as RawEventPayload;
+}
+
+function toContractId(val: unknown): string {
+  return typeof val === "string" ? val.trim() : "";
+}
+
+export function squadFlowKey(contractId: string, marketId: number): string {
+  return `${contractId}:${marketId}`;
 }
 
 interface SideAccumulator {
@@ -126,6 +148,7 @@ interface SideAccumulator {
 }
 
 interface MarketAccumulator {
+  contractId: string;
   marketId: number;
   sides: Map<number, SideAccumulator>;
   participants: Set<string>;
@@ -134,11 +157,15 @@ interface MarketAccumulator {
 function buildEmptyResult(): SquadFlowsResult {
   const result: SquadMarketFlow[] = [];
   const byMarket = new Map<number, SquadMarketFlow>();
+  const byContractMarket = new Map<string, SquadMarketFlow>();
 
   const flowsResult = result as SquadFlowsResult;
   flowsResult.byMarket = byMarket;
+  flowsResult.byContractMarket = byContractMarket;
   flowsResult.markets = result;
   flowsResult.get = (marketId: number) => byMarket.get(marketId);
+  flowsResult.getByContract = (contractId: string, marketId: number) =>
+    byContractMarket.get(squadFlowKey(contractId, marketId));
   flowsResult.has = (marketId: number) => byMarket.has(marketId);
   Object.defineProperty(flowsResult, "size", {
     get() {
@@ -168,7 +195,7 @@ export function aggregateSquadFlows(
     return buildEmptyResult();
   }
 
-  const marketMap = new Map<number, MarketAccumulator>();
+  const marketMap = new Map<string, MarketAccumulator>();
   const allGlobalParticipants = new Set<string>();
 
   for (const event of events) {
@@ -190,14 +217,17 @@ export function aggregateSquadFlows(
       continue;
     }
 
-    let marketAcc = marketMap.get(marketId);
+    const contractId = toContractId(payload.contractId);
+    const flowKey = squadFlowKey(contractId, marketId);
+    let marketAcc = marketMap.get(flowKey);
     if (!marketAcc) {
       marketAcc = {
+        contractId,
         marketId,
         sides: new Map(),
         participants: new Set(),
       };
-      marketMap.set(marketId, marketAcc);
+      marketMap.set(flowKey, marketAcc);
     }
 
     let sideAcc = marketAcc.sides.get(side);
@@ -222,15 +252,18 @@ export function aggregateSquadFlows(
     allGlobalParticipants.add(participant);
   }
 
-  const sortedMarketIds = Array.from(marketMap.keys()).sort((a, b) => a - b);
+  const sortedAccumulators = Array.from(marketMap.values()).sort(
+    (a, b) => a.contractId.localeCompare(b.contractId) || a.marketId - b.marketId,
+  );
   const markets: SquadMarketFlow[] = [];
   const byMarket = new Map<number, SquadMarketFlow>();
+  const byContractMarket = new Map<string, SquadMarketFlow>();
 
   let overallDeposits = 0n;
   let overallWithdrawals = 0n;
 
-  for (const marketId of sortedMarketIds) {
-    const marketAcc = marketMap.get(marketId)!;
+  for (const marketAcc of sortedAccumulators) {
+    const marketId = marketAcc.marketId;
     const sortedSides = Array.from(marketAcc.sides.keys()).sort((a, b) => a - b);
 
     const sideFlows: SquadSideFlow[] = [];
@@ -273,6 +306,7 @@ export function aggregateSquadFlows(
     sideList.get = (side: number) => bySide.get(side);
 
     const marketFlow: SquadMarketFlow = {
+      contractId: marketAcc.contractId,
       marketId,
       deposits: marketDeposits,
       withdrawals: marketWithdrawals,
@@ -288,7 +322,13 @@ export function aggregateSquadFlows(
     };
 
     markets.push(marketFlow);
-    byMarket.set(marketId, marketFlow);
+    byContractMarket.set(squadFlowKey(marketAcc.contractId, marketId), marketFlow);
+    // Single-contract lookup helpers keep working for existing callers:
+    // byMarket/get(marketId) resolve to the first contract (sorted order)
+    // carrying that market id; use getByContract to disambiguate.
+    if (!byMarket.has(marketId)) {
+      byMarket.set(marketId, marketFlow);
+    }
 
     overallDeposits += marketDeposits;
     overallWithdrawals += marketWithdrawals;
@@ -296,8 +336,11 @@ export function aggregateSquadFlows(
 
   const result = markets as SquadFlowsResult;
   result.byMarket = byMarket;
+  result.byContractMarket = byContractMarket;
   result.markets = markets;
   result.get = (marketId: number) => byMarket.get(marketId);
+  result.getByContract = (contractId: string, marketId: number) =>
+    byContractMarket.get(squadFlowKey(contractId, marketId));
   result.has = (marketId: number) => byMarket.has(marketId);
   Object.defineProperty(result, "size", {
     get() {

@@ -366,7 +366,7 @@ test("squadFlowsMessage formats single market with Side A and Side B", () => {
   const message = squadFlowsMessage(flows[0]);
 
   // Contains market header
-  assert.match(message, /📊 \*Squad Market #42 Net Flows\*/);
+  assert.match(message, /📊 \*Squad Market \\#42 Net Flows\*/);
 
   // Contains Side A and Side B labels
   assert.match(message, /\*Side A\*/);
@@ -390,8 +390,53 @@ test("squadFlowsMessage formats multiple markets collection", () => {
   const message = squadFlowsMessage(flows);
 
   assert.match(message, /📊 \*Squad Market Net Flows\*/);
-  assert.match(message, /\*Market #1\*/);
-  assert.match(message, /\*Market #2\*/);
+  assert.match(message, /\*Market \\#1\*/);
+  assert.match(message, /\*Market \\#2\*/);
   assert.ok(message.includes("1\\.0000000 USDC"));
   assert.ok(message.includes("2\\.0000000 USDC"));
+});
+
+// ── Contract-scoped aggregation (issue #1312) ───────────────────────────────
+
+test("aggregateSquadFlows keeps identical market ids on different contracts separate", () => {
+  const contractA = "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM";
+  const contractB = "CBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBD2KM";
+  const events = [
+    { ...makeDepositedEvent(7, 1, ADDR_ALICE, 100n), contractId: contractA },
+    { ...makeDepositedEvent(7, 1, ADDR_BOB, 40n), contractId: contractB },
+    { ...makeWithdrawnEvent(7, 1, ADDR_ALICE, 30n), contractId: contractA },
+  ];
+  const result = aggregateSquadFlows(events);
+
+  assert.equal(result.length, 2);
+  const flowA = result.getByContract(contractA, 7);
+  const flowB = result.getByContract(contractB, 7);
+  assert.equal(flowA.contractId, contractA);
+  assert.equal(flowA.deposits, 100n);
+  assert.equal(flowA.withdrawals, 30n);
+  assert.equal(flowA.net, 70n);
+  assert.deepEqual(flowA.participants, [ADDR_ALICE]);
+  assert.equal(flowB.deposits, 40n);
+  assert.equal(flowB.net, 40n);
+  assert.deepEqual(flowB.participants, [ADDR_BOB]);
+  assert.equal(result.byContractMarket.size, 2);
+  // Totals still span every contract.
+  assert.equal(result.totalDeposits, 140n);
+  assert.equal(result.totalNet, 110n);
+  // Single-contract helpers keep working: get(marketId) resolves to the
+  // first contract in sorted order carrying that market.
+  assert.equal(result.get(7), flowA);
+  assert.equal(result.has(7), true);
+});
+
+test("aggregateSquadFlows scopes payload-level contractId and defaults missing ids to empty", () => {
+  const contractA = "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM";
+  const result = aggregateSquadFlows([
+    makeDepositedEvent(3, 2, ADDR_ALICE, 10n, { contractId: contractA }),
+    makeDepositedEvent(3, 2, ADDR_BOB, 5n),
+  ]);
+  assert.equal(result.length, 2);
+  assert.equal(result.getByContract(contractA, 3).deposits, 10n);
+  assert.equal(result.getByContract("", 3).deposits, 5n);
+  assert.equal(result.getByContract(contractA, 99), undefined);
 });

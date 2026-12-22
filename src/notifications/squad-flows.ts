@@ -76,7 +76,7 @@ export function squadFlowsMessage(
 ): string {
   // If explicitly a single market flow object (not an array)
   if (flow && !Array.isArray(flow) && !(flow instanceof Map) && isMarketFlow(flow)) {
-    const header = `📊 *Squad Market #${escapeMd(String(flow.marketId))} Net Flows*`;
+    const header = `📊 *Squad Market \\#${escapeMd(String(flow.marketId))} Net Flows*`;
     if (flow.sides.length === 0) {
       return `${header}\n\nNo deposit or withdrawal flows recorded\\.`;
     }
@@ -92,7 +92,7 @@ export function squadFlowsMessage(
 
   const firstMarket = markets[0];
   if (markets.length === 1 && firstMarket) {
-    const header = `📊 *Squad Market #${escapeMd(String(firstMarket.marketId))} Net Flows*`;
+    const header = `📊 *Squad Market \\#${escapeMd(String(firstMarket.marketId))} Net Flows*`;
     if (firstMarket.sides.length === 0) {
       return `${header}\n\nNo deposit or withdrawal flows recorded\\.`;
     }
@@ -101,7 +101,7 @@ export function squadFlowsMessage(
   }
 
   const sections = markets.map((m) => {
-    const header = `*Market #${escapeMd(String(m.marketId))}*`;
+    const header = `*Market \\#${escapeMd(String(m.marketId))}*`;
     if (m.sides.length === 0) {
       return `${header}\n• No flows recorded\\.`;
     }

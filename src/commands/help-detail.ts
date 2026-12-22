@@ -60,6 +60,22 @@ export const COMMAND_DETAILS: Record<string, CommandDetail> = {
     description: "Display a paginated, bounded list of recent canonical contract event summaries retained in memory.",
     examples: ["/events", "/events 1", "/events 2"],
   },
+  activity: {
+    usage: "/activity",
+    arguments: "None",
+    whoCanRun: "Anyone in allowed chats",
+    operatorOnly: false,
+    description: "Summarize retained recent event activity (claim and squad counts, total stake, and total deposit volume).",
+    examples: ["/activity"],
+  },
+  claim: {
+    usage: "/claim <claim_id>",
+    arguments: "<claim_id> (required) — a non-negative integer claim ID",
+    whoCanRun: "Anyone in allowed chats",
+    operatorOnly: false,
+    description: "Show the timeline of a claim from recent events retained in memory.",
+    examples: ["/claim 42"],
+  },
   audit: {
     usage: "/audit",
     arguments: "None",

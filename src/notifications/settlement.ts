@@ -2,8 +2,9 @@
  * Settlement accounting and proportion formatting for settled markets.
  *
  * Computes each split bucket's share of the market's gross funds (challengers,
- * protocol fees, unallocated dust) using bigint fixed-point arithmetic with
- * two decimal places.
+ * protocol fees, unallocated dust, and any unattributed remainder when
+ * `totalPaid` exceeds the sum of those parts) using bigint fixed-point
+ * arithmetic with two decimal places.
  */
 
 import { formatUsdc } from "../stellar/decode.js";
@@ -53,6 +54,10 @@ export function formatPercentage(amount: bigint, gross: bigint): string {
 
 /**
  * Calculate the gross total and per-bucket proportions for a settled market.
+ *
+ * When `totalPaid` exceeds `owedToChallengers + totalFees + dust`, an explicit
+ * "Unattributed remainder" bucket is appended so the displayed percentages
+ * account for the full gross total.
  */
 export function settlementBreakdown(payload: SettlementPayload): SettlementItem[] {
   const owed = toBigInt(payload.owedToChallengers);
@@ -61,8 +66,9 @@ export function settlementBreakdown(payload: SettlementPayload): SettlementItem[
   const sum = owed + fees + dust;
   const paid = payload.totalPaid !== undefined ? toBigInt(payload.totalPaid) : 0n;
   const gross = paid > sum ? paid : sum;
+  const remainder = paid > sum ? paid - sum : 0n;
 
-  return [
+  const items: SettlementItem[] = [
     {
       label: "Owed to challengers",
       amount: owed,
@@ -82,6 +88,17 @@ export function settlementBreakdown(payload: SettlementPayload): SettlementItem[
       percent: formatPercentage(dust, gross),
     },
   ];
+
+  if (remainder > 0n) {
+    items.push({
+      label: "Unattributed remainder",
+      amount: remainder,
+      formattedAmount: `${formatUsdc(remainder)} USDC`,
+      percent: formatPercentage(remainder, gross),
+    });
+  }
+
+  return items;
 }
 
 /**

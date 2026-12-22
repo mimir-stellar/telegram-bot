@@ -114,6 +114,10 @@ docker run -d \
   mimir-telegram-bot
 ```
 
+The image runs `node dist/index.js` directly (exec-form `CMD`, node as PID 1),
+the same program `npm start` runs, so `docker stop` triggers the graceful
+drain described in [Graceful shutdown](#graceful-shutdown).
+
 `.env.example` ships with the live Stellar Testnet contract ids, so the only two
 values you must supply are `BOT_TOKEN` and `TELEGRAM_CHAT_ID`. To split traffic,
 set `TELEGRAM_MARKET_CHAT_ID` and/or `TELEGRAM_SQUAD_CHAT_ID`; each overrides the
@@ -125,10 +129,19 @@ looks healthy but notifies nobody.
 
 ## Commands
 
+The `/activity` response uses a bold **Activity summary** heading and literal dash
+list markers. Telegram consumes the MarkdownV2 escapes; users see ordinary decimal
+amounts, for example `- Total stake: 3.0000001`. An empty retained window still
+shows every counter and volume as zero. The wire message escapes each list dash
+and decimal point (`\- Total stake: 0\.0000000`) so Telegram accepts both empty
+and populated summaries with `parse_mode: "MarkdownV2"`.
+
 | Command | What it does |
 |---|---|
 | `/start` | What the bot is |
 | `/help` | Same, plus the command list |
+| `/claim <claim_id>` | Show recent events for one non-negative claim ID in ledger order, e.g. `/claim 42`. Available in allowed chats. The bot searches the last 100 observed events in memory. A restart clears this window, so an unseen ID may still exist on-chain. |
+| `/activity` | Summarize retained recent event activity: claim and squad counts, total stake, and total deposit volume. Available in allowed chats. |
 | `/status` | Chain tip, the RPC's retained-history floor, the chain clock skew (newest chain close time the bot has seen, against its own clock), both watched contract ids, the last ledger an event was seen in per contract, the persisted cursor, poll/send/skip/dedup counters (plus messages dropped by a shutdown drain and cursors automatically rewound to the retained floor), and the last error |
 | `/audit` | Operator only. The operator audit report: recent scan failures, send failures, skipped and cap-dropped events, cursor problems — redacted and bounded (see [Operator audit trail](#operator-audit-trail)) |
 | `/contracts` | The two contract ids this bot watches (`mimir-market`, `mimir-squad`) and a [stellar.expert](https://stellar.expert) link for each. Reads only from config, so it answers the same during a cold start, a run of RPC failures, or between restarts — unlike `/status`, there is nothing here that can be "unhealthy" |
@@ -164,6 +177,11 @@ in `src/commands/`, an import in `src/commands/index.ts`, metadata in `src/i18n.
 and `src/commands/help-detail.ts`, and regenerating `docs/commands.md`; the shared
 registrar applies each module's gates. This changes no cursor files or deployment
 settings.
+
+In private chats, a misspelled slash command can trigger a suggestion from the
+sender's command menu. If no command is close enough, the hint points to `/help`.
+Hidden commands never appear in suggestions, even for the operator. Typing a
+registered command exactly never triggers a hint.
 
 Commands from a user other than `OPERATOR_TELEGRAM_USER_ID` receive no control
 response and cannot mutate poller state — this includes `/audit`, whose report
@@ -240,6 +258,14 @@ failures from intentional stops:
 | `4` | CLI usage/input error | Fix the invocation or input; do not retry unchanged. |
 | `130` | A second `SIGINT` forced exit during the graceful-shutdown drain | Intentional operator stop, not an application crash. |
 | `143` | A second `SIGTERM` forced exit during the graceful-shutdown drain | Intentional stop/deploy termination, not an application crash. |
+
+Codes `2`, `3`, and `4` are currently reserved: they are documented in the
+exit-code taxonomy (`src/exitCodes.ts`) ahead of their wiring so the numbering
+stays stable for supervisors, but no code path emits them yet. A test
+(`tests/exit-codes.test.mjs`) requires every documented code to have a call
+site — passed to `process.exit()` or returned by a CLI — or an explicit
+reserved entry with a reason, so a code cannot silently stay dead or become
+emitted without the reserved entry being removed.
 
 Statuses `130` and `143` use the POSIX `128 + signal number` convention.
 They are emitted only when the same shutdown signal arrives again while the
@@ -504,8 +530,13 @@ truncated by the per-cycle cap, cursor loads, stale cursors and cursor write
 failures.
 
 It is an append-only JSONL file (`data/audit.jsonl` by default; `AUDIT_FILE`
-changes it, leaving the value empty disables it). The poller appends after every
-cycle, so the trail survives restarts alongside the cursor. Read it two ways:
+changes it, leaving the value empty disables it). The active file rotates by
+size into `<AUDIT_FILE>.1`, `<AUDIT_FILE>.2`, … once appending would exceed
+`AUDIT_FILE_MAX_BYTES` (default `1048576` bytes / 1 MiB; `0` disables rotation),
+keeping at most `AUDIT_FILE_MAX_GENERATIONS` rotated archives (default `5`; `0`
+keeps no archives). The poller appends after every cycle, so the trail survives
+restarts alongside the cursor. Both `npm run audit` and `/audit` read across
+rotated generations in chronological order:
 
 ```bash
 npm run audit                  # report from data/audit.jsonl
@@ -785,14 +816,17 @@ endpoint, and `STELLAR_NETWORK_PASSPHRASE` controls network labeling for
 explorer links. The client sends no signing material and creates no wallet.
 Explorer path components are URL-encoded; custom `STELLAR_EXPLORER_BASE_URL`
 values are supported without changing cursor or decoder compatibility.
-Notifications only link `https:` URLs; any other explorer or app origin renders
-the `tx` label as inert text (see [docs/notification-links.md](docs/notification-links.md)).
+Notifications only link `https:` URLs, so `STELLAR_EXPLORER_BASE_URL` and
+`MIMIR_APP_URL` must be `https:` URLs the link policy can render; other values
+fail fast at startup. The `mock` profile also accepts loopback `http:` URLs.
+See [docs/notification-links.md](docs/notification-links.md).
 endpoint without embedded credentials (`user:pass@host` is rejected before
 startup, reporting only the affected configuration key), and
 `STELLAR_NETWORK_PASSPHRASE` controls network labeling for explorer links. The
 client sends no signing material and creates no wallet. Explorer path components
 are URL-encoded; custom `STELLAR_EXPLORER_BASE_URL` values are supported without
-changing cursor or decoder compatibility.
+changing cursor or decoder compatibility, but must be `https:` URLs the link
+policy can render (loopback `http:` only in the `mock` profile).
 
 ## Cursor persistence
 
@@ -1125,6 +1159,30 @@ written to a temporary file and renamed, so the worst case is resuming from the
 last completed cycle. The teardown after the flush is capped too —
 `SHUTDOWN_TIMEOUT_MS + 10000` ms, then the process exits `1` with the cursor
 file already written.
+
+### Under the container entrypoint
+
+The production `Dockerfile` starts the bot with `CMD ["node", "dist/index.js"]`
+in exec form, so node itself is PID 1 and receives the runtime's stop signal
+directly (it used to be `npm start`, which put npm at PID 1 between the signal
+and the handlers above). With that entrypoint:
+
+- `docker stop` / a Kubernetes pod termination sends `SIGTERM` to node, which
+  runs the drain above and exits `0` once the cursor is flushed and teardown
+  completes.
+- A second `SIGTERM` while the drain runs exits `143` immediately (the cursor
+  file stays intact, as above).
+- The runtime's grace period must cover the drain: the worst case is
+  `SHUTDOWN_TIMEOUT_MS + 10000` ms (20 s at the default) before the teardown cap
+  forces exit `1`. Docker's default `--stop-timeout` / Compose
+  `stop_grace_period` and Kubernetes' default `terminationGracePeriodSeconds`
+  are 10 s and 30 s; raise the Docker/Compose value (for example
+  `stop_grace_period: 30s`) or lower `SHUTDOWN_TIMEOUT_MS` if the runtime would
+  otherwise `SIGKILL` the process mid-drain. A `SIGKILL` skips the flush, so the
+  bot resumes from the last completed cycle's cursor.
+- Nothing else changes: same entry point, environment variables, exit codes,
+  and `/health` behaviour as `npm start`. Non-Docker deployments (Railway's
+  `npm start`, a local `npm start`) are unaffected.
 
 Where the drain is visible:
 

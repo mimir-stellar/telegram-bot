@@ -419,7 +419,7 @@ test("NOTIFICATION_MD.fallbackEvent omits tx link when txPart is empty", () => {
 
 test("NOTIFICATION_MD.previewModePrefix is a MarkdownV2 prefix string", () => {
   assert.ok(NOTIFICATION_MD.previewModePrefix.startsWith("🧪"));
-  assert.ok(NOTIFICATION_MD.previewModePrefix.includes("[PREVIEW MODE]"));
+  assert.ok(NOTIFICATION_MD.previewModePrefix.includes("\\[PREVIEW MODE\\]"));
 });
 
 test("NOTIFICATION_MD.channelPreviewMarket and channelPreviewSquad are distinct MarkdownV2 headers", () => {

@@ -23,6 +23,10 @@ import {
   type BotConfig,
   type ConfigProvenance,
 } from "./config.js";
+import {
+  buildInstanceLockSnapshot,
+  type InstanceLockSnapshot,
+} from "./instanceLock.js";
 import type { LogCapture } from "./logger.js";
 import { formatMetricLabels } from "./metrics.js";
 import type { DecodedEvent } from "./stellar/decode.js";
@@ -166,6 +170,8 @@ export interface HealthReport {
      */
     pendingFlush: boolean;
     lastFlushAt: string | null;
+    /** Owner and age of the active exclusive instance lock, or null when not held. */
+    instanceLock?: InstanceLockSnapshot | null;
     targets: Array<{
       source: string;
       version: string;
@@ -569,6 +575,19 @@ export function buildHealthReport(
         : null,
       pendingFlush: poller.pendingFlush === true,
       lastFlushAt: iso(poller.lastFlushAt ?? null),
+      instanceLock: buildInstanceLockSnapshot(
+        {
+          pid: poller.lockPid,
+          hostname: poller.lockHostname,
+          acquiredAt: poller.lockAcquiredAt,
+        },
+        nowMs,
+        [
+          config.botToken,
+          ...(config.chatId ? [config.chatId] : []),
+          ...(config.chatIds ?? []),
+        ],
+      ),
       targets: poller.targets.map((t) => ({
         source: t.source,
         version: t.version ?? "v1",

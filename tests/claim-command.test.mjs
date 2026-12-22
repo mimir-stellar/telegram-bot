@@ -207,7 +207,7 @@ test("claimTimelineMessage renders challenged+resolved timeline in compareEvents
   assert.ok(lines[3].includes(`[tx](https://stellar.expert/explorer/testnet/tx/${TX_HASH_2})`));
 
   assert.ok(lines[4].includes("ledger 6020"));
-  assert.ok(lines[4].includes("Resolved: winner challengers (95% confidence) — _Audit completed, vulnerability verified_"));
+  assert.ok(lines[4].includes("Resolved: winner challengers \\(95% confidence\\) — _Audit completed, vulnerability verified_"));
   assert.ok(lines[4].includes(`[tx](https://stellar.expert/explorer/testnet/tx/${TX_HASH_3})`));
 });
 
