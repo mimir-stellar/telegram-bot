@@ -564,7 +564,7 @@ export const NOTIFICATION_MD: NotificationMarkdownTemplates = {
     `⚠️ *Event Notification Fallback* \\(${source}\\)\nContract: \`${contract}\` · Ledger: ${ledger}${txPart}\nReason: _${reason}_`,
 
   // ── Preview mode prefix ──────────────────────────────────────────────────
-  previewModePrefix: "🧪 *[PREVIEW MODE]*",
+  previewModePrefix: "🧪 *\\[PREVIEW MODE\\]*",
 
   // ── Channel preview headers ──────────────────────────────────────────────
   channelPreviewMarket: "🧪 *Channel Preview — mimir\\-market*",

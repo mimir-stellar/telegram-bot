@@ -378,7 +378,7 @@ test("formatEvent prefixes message with [PREVIEW MODE] when channelPreviewMode i
     category: "sports",
   });
   const message = formatEvent(config, event);
-  assert.match(message, /^🧪 \*\[PREVIEW MODE\]\*\n🆕 \*New claim\*/);
+  assert.match(message, /^🧪 \*\\\[PREVIEW MODE\\\]\*\n🆕 \*New claim\*/);
 });
 
 test("formatFallbackEvent formats actionable degraded event notification with redacted reason", async () => {

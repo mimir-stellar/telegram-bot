@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
+import { USDC_UNIT as DECODER_USDC_UNIT } from "../dist/stellar/decode.js";
 import {
   DEFAULT_HUGE_THRESHOLD,
   DEFAULT_LARGE_THRESHOLD,
@@ -453,4 +455,40 @@ test("formatPlainTextEvent: prefixes first line with marker when thresholds are 
   assert.ok(smallOutput.startsWith("Claim #7 challenged"));
   assert.equal(smallOutput.includes(DEFAULT_MARKERS.large), false);
   assert.equal(smallOutput.includes(DEFAULT_MARKERS.huge), false);
+});
+
+// ── Shared USDC_UNIT constant & backward compatibility ───────────────────────
+
+test("highlights re-exports decoder USDC_UNIT without redefining it", () => {
+  assert.strictEqual(USDC_UNIT, DECODER_USDC_UNIT);
+  assert.strictEqual(DEFAULT_LARGE_THRESHOLD, 100n * DECODER_USDC_UNIT);
+  assert.strictEqual(DEFAULT_HUGE_THRESHOLD, 1_000n * DECODER_USDC_UNIT);
+  assert.strictEqual(DEFAULT_THRESHOLDS.large, DEFAULT_LARGE_THRESHOLD);
+  assert.strictEqual(DEFAULT_THRESHOLDS.huge, DEFAULT_HUGE_THRESHOLD);
+
+  const source = readFileSync(
+    new URL("../src/notifications/highlights.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(source, /import\s*\{[^}]*\bUSDC_UNIT\b[^}]*\}\s*from\s*["']\.\.\/stellar\/decode\.js["']/);
+  assert.doesNotMatch(source, /\bconst\s+USDC_UNIT\s*=/);
+});
+
+test("default highlight boundaries align with decoder USDC_UNIT", () => {
+  assert.equal(
+    highlightLevel(makeMarketEvent("claim_challenged", { stake: 100n * DECODER_USDC_UNIT - 1n })),
+    "none",
+  );
+  assert.equal(
+    highlightLevel(makeMarketEvent("claim_challenged", { stake: 100n * DECODER_USDC_UNIT })),
+    "large",
+  );
+  assert.equal(
+    highlightLevel(makeMarketEvent("claim_challenged", { stake: 1_000n * DECODER_USDC_UNIT - 1n })),
+    "large",
+  );
+  assert.equal(
+    highlightLevel(makeMarketEvent("claim_challenged", { stake: 1_000n * DECODER_USDC_UNIT })),
+    "huge",
+  );
 });

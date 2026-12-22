@@ -12,6 +12,28 @@ const CALLBACK_VERSION = "v1" as const;
 export const TELEGRAM_CALLBACK_DATA_MAX_BYTES = 64;
 
 /**
+ * Printable ASCII, excluding `:` and empty strings. The callback format uses
+ * `:` as its field separator, and Telegram limits callback_data to ASCII bytes
+ * within 64 bytes.
+ */
+const KIND_PATTERN = /^[\x20-\x7e]+$/;
+
+/** Return true when `kind` is a non-empty ASCII kind without `:`. */
+function isValidKind(kind: unknown): kind is string {
+  return (
+    typeof kind === "string" &&
+    kind.length > 0 &&
+    !kind.includes(":") &&
+    KIND_PATTERN.test(kind)
+  );
+}
+
+/** Return true when `page` is a non-negative safe integer. */
+function isValidPage(page: unknown): page is number {
+  return typeof page === "number" && Number.isSafeInteger(page) && page >= 0;
+}
+
+/**
  * Chunk an array of items into pages of a given size.
  *
  * @param items   The full list of items to paginate.
@@ -33,14 +55,30 @@ export function paginate<T>(items: readonly T[], pageSize: number): T[][] {
  * The format is `pg:<version>:<kind>:<page>` where:
  *   - `pg` is a short prefix to avoid collisions with existing payloads.
  *   - `<version>` allows future structural changes.
- *   - `<kind>` identifies the list being paginated (e.g. "claims").
- *   - `<page>` is a 0‑based page index.
+ *   - `<kind>` identifies the list being paginated (e.g. "claims"). It must be
+ *     a non-empty printable ASCII string without `:`.
+ *   - `<page>` is a 0‑based page index. It must be a non-negative safe integer.
  *
- * The resulting string is guaranteed to be ASCII and well under the 64‑byte
- * limit.
+ * The resulting string is guaranteed to be ASCII and at most 64 bytes. Throws a
+ * `RangeError` when an argument is invalid or the encoded payload would exceed
+ * the 64‑byte Telegram callback limit.
  */
 export function encodePaginationCallback(kind: string, page: number): string {
-  return `pg:${CALLBACK_VERSION}:${kind}:${page}`;
+  if (!isValidKind(kind)) {
+    throw new RangeError(
+      "pagination callback kind must be non-empty printable ASCII without ':'",
+    );
+  }
+  if (!isValidPage(page)) {
+    throw new RangeError("pagination callback page must be a non-negative safe integer");
+  }
+  const data = `pg:${CALLBACK_VERSION}:${kind}:${page}`;
+  if (Buffer.byteLength(data, "utf8") > TELEGRAM_CALLBACK_DATA_MAX_BYTES) {
+    throw new RangeError(
+      `pagination callback data exceeds ${TELEGRAM_CALLBACK_DATA_MAX_BYTES} bytes`,
+    );
+  }
+  return data;
 }
 
 /**
@@ -58,9 +96,9 @@ export function parsePaginationCallback(
   if (parts.length !== 4) return null;
   const [prefix, version, kind, pageStr] = parts;
   if (prefix !== "pg" || version !== CALLBACK_VERSION) return null;
-  if (!pageStr || !kind) return null;
+  if (!pageStr || !isValidKind(kind)) return null;
   const page = Number(pageStr);
-  if (!Number.isInteger(page) || page < 0) return null;
+  if (!isValidPage(page)) return null;
   return { kind, page };
 }
 
@@ -71,6 +109,8 @@ export function parsePaginationCallback(
  * @param page   Current 0‑based page index.
  * @param pages  Total number of pages.
  * @returns InlineKeyboard with "Prev" / "Next" buttons where applicable.
+ * @throws RangeError when `kind` or the emitted page numbers are invalid for
+ *         {@link encodePaginationCallback}.
  */
 export function pageKeyboard(
   kind: string,

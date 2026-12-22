@@ -21,7 +21,7 @@ export function closingSoonMessage(
   const lines = markets.map((market) => {
     const deadline = escapeMd(formatDeadline(market.deadline, nowMs));
     const question = escapeMd(clip(market.question));
-    return `*#${escapeMd(String(market.marketId))}* — ${question} · closes ${deadline}`;
+    return `*\\#${escapeMd(String(market.marketId))}* — ${question} · closes ${deadline}`;
   });
 
   return ["🔔 *Squad markets closing soon*", "", ...lines].join("\n");

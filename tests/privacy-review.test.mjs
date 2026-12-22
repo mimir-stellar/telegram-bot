@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 
-import { formatPrivacyReportMarkdown } from "../dist/cli/privacy-review.js";
+import {
+  formatPrivacyReportMarkdown,
+  runPrivacyReview,
+  runPrivacyReviewCli,
+} from "../dist/cli/privacy-review.js";
 
 test("formatPrivacyReportMarkdown pins escaped table output", () => {
   const report = {
@@ -53,4 +60,77 @@ test("formatPrivacyReportMarkdown keeps the no-findings boundary unchanged", () 
       "",
     ].join("\n"),
   );
+});
+
+test("runPrivacyReview detects secret-shaped findings and skips binary/oversized files", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "privacy-review-"));
+  try {
+    const secret = ["123456789:", "AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"].join("");
+    const textFile = path.join(dir, "notes.txt");
+    const binFile = path.join(dir, "blob.bin");
+    const bigFile = path.join(dir, "big.txt");
+    await writeFile(textFile, `token=${secret}\nchat=-1001234567890\n`, "utf8");
+    await writeFile(binFile, Buffer.from([0x00, 0x01, 0x02, 0x03]));
+    await writeFile(bigFile, "a".repeat(128), "utf8");
+
+    const report = await runPrivacyReview([textFile, binFile, bigFile], { maxBytes: 100 });
+    assert.equal(report.filesScanned, 1);
+    assert.equal(report.findingCount > 0, true);
+    assert.equal(report.findings.some((f) => f.kind === "telegram_bot_token"), true);
+    assert.equal(report.findings.some((f) => f.kind === "telegram_chat_id"), true);
+    // excerpts are masked/redacted, never raw secret
+    for (const f of report.findings) {
+      assert.equal(f.excerpt.includes(secret), false);
+    }
+    const skipped = (report.skipped ?? []).map((s) => `${path.basename(s.file)}:${s.reason}`).sort();
+    assert.deepEqual(skipped, ["big.txt:oversized", "blob.bin:binary"]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("runPrivacyReviewCli emits markdown/json and exits non-zero on findings", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "privacy-review-cli-"));
+  try {
+    const bad = path.join(dir, "bad.txt");
+    const clean = path.join(dir, "clean.txt");
+    await writeFile(bad, ["Bearer ", "abcdefghijklmnop\n"].join(""), "utf8");
+    await writeFile(clean, "nothing sensitive here\n", "utf8");
+
+    let out = "";
+    let err = "";
+    const io = { stdout: (t) => { out += t; }, stderr: (t) => { err += t; } };
+
+    const code = await runPrivacyReviewCli([bad], io);
+    assert.equal(code, 1);
+    assert.match(out, /# Privacy review/);
+    assert.match(out, /Findings: [1-9]/);
+    assert.match(out, /bearer_token/);
+    assert.equal(err, "");
+
+    out = ""; err = "";
+    const jsonCode = await runPrivacyReviewCli(["--json", bad], io);
+    assert.equal(jsonCode, 1);
+    const parsed = JSON.parse(out);
+    assert.equal(parsed.findingCount > 0, true);
+    assert.equal(Array.isArray(parsed.findings), true);
+
+    out = ""; err = "";
+    const cleanCode = await runPrivacyReviewCli([clean], io);
+    assert.equal(cleanCode, 0);
+    assert.match(out, /No private identifiers or secret-shaped values found\./);
+
+    out = ""; err = "";
+    const usageCode = await runPrivacyReviewCli([], io);
+    assert.equal(usageCode, 2);
+    assert.match(err, /at least one file is required/);
+
+    out = ""; err = "";
+    const missingCode = await runPrivacyReviewCli([path.join(dir, "nope.txt")], io);
+    assert.equal(missingCode, 1);
+    assert.match(out, /Skipped files/);
+    assert.match(out, /unreadable/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

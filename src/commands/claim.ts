@@ -3,6 +3,7 @@
  */
 
 import { escapeMd, clip } from "../notifications/format.js";
+import { escapeMdLinkUrl } from "../notifications/link-safety.js";
 import {
   formatUsdc,
   shortAddress,
@@ -130,7 +131,7 @@ export function claimTimelineMessage(
 
   const lines = sorted.map((event) => {
     const url = config && event.txHash ? txExplorerUrl(config, event.txHash) : "";
-    const txPart = url ? ` · [tx](${url})` : "";
+    const txPart = url ? ` · [tx](${escapeMdLinkUrl(url)})` : "";
     const summary = eventSummary(event);
     return `· ledger ${event.ledger}${txPart} — ${summary}`;
   });

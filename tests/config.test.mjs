@@ -465,3 +465,90 @@ test("loadConfig: ATOM_FEED_SELF_URL accepts https and rejects http", () => {
     });
   });
 });
+
+// ── Strict plain decimal integer & port validation (#1339) ────────────────────
+
+test("loadConfig: int() rejects hex, octal, binary, exponent, plus-prefixed, decimal, and unsafe integer spellings", () => {
+  const badSpellings = [
+    "0x2710",
+    "0o23420",
+    "0b10011100010000",
+    "1e4",
+    "1E4",
+    "+10000",
+    "10000.0",
+    "9007199254740992", // Number.MAX_SAFE_INTEGER + 1
+    "999999999999999999999",
+  ];
+  for (const raw of badSpellings) {
+    withEnv(validBotEnv({ POLL_INTERVAL_MS: raw }), () => {
+      assert.throws(
+        () => loadConfig(),
+        (err) => {
+          assert.ok(err instanceof ConfigError);
+          assert.ok(
+            err.problems.some((p) => p.includes("POLL_INTERVAL_MS")),
+            `Expected POLL_INTERVAL_MS rejection for "${raw}", got: ${JSON.stringify(err.problems)}`,
+          );
+          return true;
+        },
+      );
+    });
+  }
+});
+
+test("loadConfig: optionalPort() (METRICS_PORT) and optionalPositiveInt() reject hex, exponent, and out-of-range spellings", () => {
+  for (const raw of ["0x1f90", "8e3", "+8080", "8080.0", "65536", "9007199254740993"]) {
+    withEnv(validBotEnv({ METRICS_PORT: raw }), () => {
+      assert.throws(() => loadConfig(), (err) => {
+        assert.ok(err instanceof ConfigError);
+        assert.ok(
+          err.problems.some((p) => p.includes("METRICS_PORT")),
+          `Expected METRICS_PORT rejection for "${raw}", got: ${JSON.stringify(err.problems)}`,
+        );
+        return true;
+      });
+    });
+  }
+
+  for (const raw of ["0x10", "1e2", "+42", "42.0", "9007199254740993"]) {
+    withEnv(validBotEnv({ TELEGRAM_MARKET_MESSAGE_THREAD_ID: raw }), () => {
+      assert.throws(() => loadConfig(), (err) => {
+        assert.ok(err instanceof ConfigError);
+        assert.ok(
+          err.problems.some((p) => p.includes("TELEGRAM_MARKET_MESSAGE_THREAD_ID")),
+          `Expected TELEGRAM_MARKET_MESSAGE_THREAD_ID rejection for "${raw}", got: ${JSON.stringify(err.problems)}`,
+        );
+        return true;
+      });
+    });
+  }
+});
+
+test("loadConfig: HEALTH_PORT and PORT fallback reject hex, exponent, and ports > 65535", () => {
+  for (const raw of ["0x1f90", "8e3", "+8080", "65536", "9007199254740993"]) {
+    withEnv(validBotEnv({ HEALTH_PORT: raw }), () => {
+      assert.throws(() => loadConfig(), (err) => {
+        assert.ok(err instanceof ConfigError);
+        assert.ok(
+          err.problems.some((p) => p.includes("HEALTH_PORT")),
+          `Expected HEALTH_PORT rejection for "${raw}", got: ${JSON.stringify(err.problems)}`,
+        );
+        return true;
+      });
+    });
+
+    // When HEALTH_PORT is unset, invalid PORT spellings must never override the default 8787.
+    withEnv(validBotEnv({ HEALTH_PORT: undefined, PORT: raw }), () => {
+      assert.equal(loadConfig().healthPort, 8787);
+    });
+  }
+
+  // Plain decimal 65535 is accepted for both HEALTH_PORT and PORT fallback.
+  withEnv(validBotEnv({ HEALTH_PORT: "65535" }), () => {
+    assert.equal(loadConfig().healthPort, 65535);
+  });
+  withEnv(validBotEnv({ HEALTH_PORT: undefined, PORT: "65535" }), () => {
+    assert.equal(loadConfig().healthPort, 65535);
+  });
+});
