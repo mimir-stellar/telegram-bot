@@ -149,6 +149,17 @@
         },
         "pendingFlush": { "type": "boolean", "description": "In-memory cursor state that is not on disk yet." },
         "lastFlushAt": { "type": ["string", "null"], "format": "date-time" },
+        "instanceLock": {
+          "type": ["object", "null"],
+          "additionalProperties": true,
+          "description": "Owner and age of the active exclusive instance lock, or null when no lock is held. Optional v1 addition; never contains secrets or file paths.",
+          "required": ["pid", "hostname", "ageMs"],
+          "properties": {
+            "pid": { "type": "integer", "minimum": 1, "description": "Process ID of the instance lock owner." },
+            "hostname": { "type": ["string", "null"], "description": "Redacted, bounded hostname recorded in the lock, or null when unavailable." },
+            "ageMs": { "type": ["integer", "null"], "minimum": 0, "description": "Milliseconds elapsed since the lock was acquired, or null when unavailable." }
+          }
+        },
         "targets": {
           "type": "array",
           "items": {

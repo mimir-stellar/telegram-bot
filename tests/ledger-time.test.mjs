@@ -9,6 +9,7 @@
  *   - acceptance of various closedAt formats (ISO string, unix epoch seconds, ms, Date)
  *   - rejection of negative or non-integer ledgers with InvalidLedgerError
  *   - rejection of invalid anchors or invalid avgSeconds
+ *   - rejection of estimates that overflow the JS Date range with InvalidLedgerError
  */
 
 import assert from "node:assert/strict";
@@ -146,5 +147,49 @@ test("estimateLedgerTime: rejects non-positive or invalid avgSeconds", () => {
   assert.throws(
     () => estimateLedgerTime(1000, anchor, NaN),
     (err) => err instanceof InvalidLedgerError && /avgSeconds/.test(err.message),
+  );
+});
+
+test("estimateLedgerTime: rejects estimates that overflow the Date range with InvalidLedgerError", () => {
+  const anchor = { ledger: 1000, closedAt: "2026-10-19T12:00:00.000Z" };
+
+  // Positive overflow: large future ledger exceeds max Date (+8.64e15 ms)
+  assert.throws(
+    () => estimateLedgerTime(Number.MAX_SAFE_INTEGER, anchor),
+    (err) =>
+      err instanceof InvalidLedgerError &&
+      err.code === "ERR_INVALID_LEDGER" &&
+      /out of valid Date range/.test(err.message),
+  );
+
+  // Negative overflow: large past delta exceeds min Date (-8.64e15 ms)
+  assert.throws(
+    () => estimateLedgerTime(0, { ledger: Number.MAX_SAFE_INTEGER, closedAt: anchor.closedAt }),
+    (err) =>
+      err instanceof InvalidLedgerError &&
+      err.code === "ERR_INVALID_LEDGER" &&
+      /out of valid Date range/.test(err.message),
+  );
+
+  // Overflow via large avgSeconds
+  assert.throws(
+    () => estimateLedgerTime(1001, anchor, 1e15),
+    (err) =>
+      err instanceof InvalidLedgerError &&
+      err.code === "ERR_INVALID_LEDGER" &&
+      /out of valid Date range/.test(err.message),
+  );
+
+  // Exact Date boundary (+8.64e15 ms) remains valid, while +1ms overflows
+  const maxDateMs = 8.64e15;
+  const boundaryAnchor = { ledger: 1000, closedAt: maxDateMs };
+  assert.deepEqual(estimateLedgerTime(1000, boundaryAnchor), {
+    iso: new Date(maxDateMs).toISOString(),
+    approximate: true,
+  });
+
+  assert.throws(
+    () => estimateLedgerTime(1001, boundaryAnchor, 0.001),
+    (err) => err instanceof InvalidLedgerError && err.code === "ERR_INVALID_LEDGER",
   );
 });

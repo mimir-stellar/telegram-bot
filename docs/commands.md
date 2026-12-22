@@ -10,6 +10,9 @@
 | `/menu` | Show navigation menu | No | Yes |
 | `/status` | Last-seen ledger and watched contracts | No | Yes |
 | `/events` | Recent observed contract events | No | Yes |
+| `/activity` | Activity summary for retained events | No | Yes |
+| `/claim` | Recent events for a claim | No | Yes |
+| `/fees` | Operator only: summarize fee events from retained window | Yes | No |
 | `/audit` | Operator only: audit report (redacted, bounded) | Yes | No |
 | `/contracts` | Contract ids and explorer links | No | Yes |
 | `/filters` | Active notification filters and routing | No | No |

@@ -36,10 +36,30 @@ for every push and pull request.
 
 ```bash
 npm run scan:secrets  # fail-fast scan for secret-shaped strings (CI runs it first)
+npm run check:root-files  # tracked root files must be on the reviewed allowlist
+npm run check:config-refs # root config files must be referenced by a script or tool
+npm run scripts:check # fail when a package.json script points at a missing entry file
 npm run typecheck     # no-emit TypeScript check (tsc -p tsconfig.json --noEmit)
 npm run build         # compile src/ -> dist/
 npm test              # build, then run every tests/*.test.mjs with node's built-in runner
+npm run test:coverage # run tests under c8 and enforce the coverage thresholds in package.json
 ```
+
+### Root-level config files must be referenced
+
+A root config file that nothing loads is dead weight and a quiet supply-chain
+surface: `postcss.configs.mjs` sat at the repository root pointing at a
+`@tailwindcss/postcss` plugin this repository never installed, and no script,
+test or CI step ever read it (issue #1348). `npm run check:config-refs` reads
+the tracked file list from the Git index and fails when a tracked root config file (`*.config.js`,
+`*.configs.mjs`, `tsconfig*.json`, `docker-compose*.yml`, `.*rc`, `.env*`) is
+not named by another tracked non-markdown file. When it fails, either delete the
+config or wire it into an npm script, a CI step or a test. Files that tooling
+loads by convention only (`package.json`, `.nvmrc`, `railway.json`,
+`.editorconfig`, ...) are exempt through `CONVENTION_REFERENCED_CONFIG_FILES` in
+`scripts/check-config-references.mjs`; add an entry there, with a reason, only
+after review. Markdown mentions deliberately do not count. Prose describing a config
+is not proof a tool loads it.
 
 ### Pre-commit hook (optional)
 

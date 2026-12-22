@@ -13,7 +13,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import repl from "node:repl";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
+
+import { isDirectExecution } from "../cli.js";
 
 import type { StellarConfig } from "../config.js";
 import type { DecodedEvent } from "../stellar/decode.js";
@@ -349,11 +351,6 @@ export function startRepl(options: repl.ReplOptions = {}): repl.REPLServer {
   return r;
 }
 
-const invokedPath = process.argv[1];
-if (
-  invokedPath &&
-  (import.meta.url === pathToFileURL(invokedPath).href ||
-    import.meta.url === pathToFileURL(path.resolve(invokedPath)).href)
-) {
+if (isDirectExecution(import.meta.url)) {
   startRepl();
 }

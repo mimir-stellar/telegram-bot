@@ -23,10 +23,11 @@
  * │      │                     │ API. Restarting will not help; the token   │
  * │      │                     │ must be replaced before restart.           │
  * ├──────┼─────────────────────┼────────────────────────────────────────────┤
- * │  4   │ EXIT_USAGE          │ CLI usage error: bad arguments, malformed  │
- * │      │                     │ base64, or invalid XDR passed to the       │
- * │      │                     │ offline decode CLI. Restarting will not    │
- * │      │                     │ help; fix the invocation or input.         │
+ * │  4   │ EXIT_USAGE          │ CLI usage error: bad flags, arguments, or  │
+ * │      │                     │ subcommands (including mock-run, mock-rpc, │
+ * │      │                     │ cursor-cli, doctor-cli, config-cli, and    │
+ * │      │                     │ seedCursor). Restarting will not help; fix │
+ * │      │                     │ the invocation.                            │
  * ├──────┼─────────────────────┼────────────────────────────────────────────┤
  * │  3   │ EXIT_RPC_PERSISTENT │ Persistent Stellar RPC failure: the        │
  * │      │                     │ consecutive-failure counter reached        │
@@ -53,6 +54,14 @@
  * only when their explicit policy says to restart after operator stops.
  *
  * Node reserves codes 5–12 for its own fatal errors (V8 OOM, etc.).
+ *
+ * Every constant above must have a call site — passed to `process.exit()`
+ * or returned by a CLI — or an explicit reserved entry with a reason in
+ * `tests/exit-codes.test.mjs`, which enforces this. EXIT_BAD_TOKEN (2),
+ * EXIT_RPC_PERSISTENT (3), and EXIT_USAGE (4) are currently reserved:
+ * documented ahead of their wiring so the numbering stays stable for
+ * supervisors, but not yet emitted by any code path. Remove a reserved
+ * entry in the same change that wires its call site.
  */
 
 export const EXIT_OK = 0;

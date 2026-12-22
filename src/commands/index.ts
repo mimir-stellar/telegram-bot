@@ -23,6 +23,8 @@ import "./about.js";
 import "./menu.js";
 import "./status.js";
 import "./events.js";
+import "./activity.js";
+import "./claim.js";
 import "./fees.js"; // operator-only: summarize fee events from retained window
 import "./audit.js";
 import "./contracts.js";
@@ -109,6 +111,7 @@ export {
 export { aboutMessage, aboutCommand } from "./about.js";
 export { helpCommand, helpMessage, startCommand } from "./help.js";
 export { auditCommand, renderAuditForTelegram } from "./audit.js";
+export { claimCommand } from "./claim.js";
 export { contractsCommand, contractsMessage } from "./contracts.js";
 export { filtersCommand, filtersMessage } from "./filters.js";
 export { healthCommand, healthMessage } from "./health.js";
@@ -142,6 +145,12 @@ export {
   toCanonicalEventSummary,
   type CanonicalEventSummary,
 } from "./events.js";
+export {
+  activityCommand,
+  activityWindow,
+  resolveActivityEvents,
+  toActivityEvent,
+} from "./activity.js";
 export { logExportCommand } from "./log-export.js";
 export {
   matchPreviewCommand,

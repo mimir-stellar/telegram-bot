@@ -42,8 +42,8 @@ The application starts in `main()`, which orchestrates initialization in a speci
 6. **Send function** is bound to the bot's Telegram API.
 7. **Health server** starts on loopback for supervisor probes.
 8. **Telegram long-polling** starts (non-blocking).
-9. **Poller** starts its loop.
-10. **Shutdown handlers** are registered for SIGINT and SIGTERM.
+9. **Poller** starts its loop (acquires the instance lock first; installs minimal SIGINT/SIGTERM handlers as soon as the lock is held, so a signal during the rest of startup releases the lock rather than leaving it behind).
+10. **Shutdown handlers** are registered for SIGINT and SIGTERM (the poller's early handlers are detached first so a signal runs the graceful drain).
 
 The startup is fail-fast: any configuration error or RPC connectivity issue exits non-zero immediately. After startup, the process is fail-soft: no single failure ends it.
 
@@ -120,7 +120,7 @@ The archive persists decoded events as rotating canonical JSONL files for offlin
 - `compactScanJsonl(input, range)`: Returns the re-serialized JSONL plus `{ retained, dropped }`.
 - `validateLedgerRange(range)`: Shared inclusive-range validation.
 - `reconcileCompaction(before, after, options?)` (`src/stellar/compaction-reconciliation.ts`): Pure, deterministic comparison of the volume and latency aggregates before and after compaction. Separates range loss (ledgers lost, marked expected when outside `options.range`) from arithmetic mismatch (aggregates that differ over the ledgers present on both sides). `renderReconciliationReport(report)` renders it as byte-stable text. See [analytics-export.md](analytics-export.md#reconciling-aggregates-across-compaction).
-- `compareLedgerCoverage(first, second, options?)` (`src/stellar/scan-jsonl.ts`, re-exported by `src/stellar/archive-coverage.ts`): Pure, deterministic coverage comparison returning `missing` spans (each with an `expected` flag), `filtered` / `incomplete` subsets, `overlap` and `extra` spans, per-ledger count mismatches and stable totals. `options.range` (aliases: `filteredRange`, `intentionalRange`, `retainedRange`) declares an intentional filter; `options.expectedRange` declares the acquisition scope. `compareArchiveCoverage()` accepts archive directories, canonical scan JSONL, raw archive JSONL or JSON event arrays, with `compareArchiveDirCoverage()` and `compareScanJsonlCoverage()` as explicit adapters. `formatArchiveCoverageReport(report)` / `renderArchiveCoverageReport(report)` (and their `formatCoverageReport()` / `renderCoverageReport()` aliases) render byte-stable text.
+- `compareLedgerCoverage(first, second, options?)` (`src/stellar/scan-jsonl.ts`): Pure, deterministic coverage comparison returning `missing` spans (each with an `expected` flag), `filtered` / `incomplete` subsets, `overlap` and `extra` spans, per-ledger count mismatches and stable totals. `options.range` (aliases: `filteredRange`, `intentionalRange`, `retainedRange`) declares an intentional filter; `options.expectedRange` declares the acquisition scope. `compareArchiveCoverage()` from `src/stellar/archive.ts` accepts archive directories, canonical scan JSONL, raw archive JSONL or JSON event arrays, with `compareArchiveDirCoverage()` and `compareScanJsonlCoverage()` as explicit adapters. `formatArchiveCoverageReport(report)` / `renderArchiveCoverageReport(report)` (and their `formatCoverageReport()` / `renderCoverageReport()` aliases) render byte-stable text.
 
 ### Event Decoder (`src/stellar/decode.ts`)
 
@@ -166,6 +166,8 @@ The bot uses grammy for Telegram integration with a thin command layer and a sin
 - `/start`, `/help`: Bot information and command list
 - `/status`: Poller state, chain clock skew, cursors, counters, last error
 - `/events`: Paginated, bounded lookup of retained canonical event summaries
+- `/activity`: Counts and volume totals summarized from the retained event window
+- `/claim <claim_id>`: Read-only timeline from the same in-memory event window
 - `/health`: Health assessment and operational readiness
 - `/contracts`: Contract IDs and explorer links
 - `/preview`: Preview notification formatting
@@ -509,4 +511,5 @@ Key design choices and their trade-offs are documented in [`docs/adr/`](adr/) (u
 - [ADR 0002: MarkdownV2 Formatting with Plain-Text Fallback](adr/0002-markdownv2-with-plain-text-fallback.md)
 - [ADR 0003: Retaining Admin and Unrecognized Events Without Notifying](adr/0003-admin-events-retained-as-unknown.md)
 - [ADR 0004: Telegram Long-Polling by Default with Optional Webhook Mode](adr/0004-long-polling-with-optional-webhook.md)
+
 

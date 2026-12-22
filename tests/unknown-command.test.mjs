@@ -26,7 +26,8 @@ import {
   HINT_COOLDOWN_MS,
 } from "../dist/commands/unknown.js";
 
-import { createBot, clearHintState as botClearHintState } from "../dist/bot.js";
+import { createBot, clearHintState as botClearHintState, registerCommandHandlers } from "../dist/bot.js";
+import { DIGEST_PREVIEW_UNAVAILABLE, registeredCommands } from "../dist/commands/index.js";
 
 // ---------------------------------------------------------------------------
 // Helpers shared by integration cases
@@ -257,6 +258,76 @@ test("private chat receives a hint for an unknown command", async () => {
   assert.equal(replies.length, 1, "should reply once");
   assert.ok(replies[0].text.includes("/hlep"), "reply should mention the typed command");
   assert.ok(replies[0].text.includes("/help"), "reply should suggest /help");
+});
+
+test("the fallback recognises every hidden command even if its handler did not run", async () => {
+  botClearHintState();
+  // Bypass grammy's command middleware to exercise the fallback's own known-name check.
+  let fallback;
+  registerCommandHandlers({
+    command() {},
+    on(_filter, handler) { fallback = handler; },
+  }, { config: makeConfig(), status: makeStatus });
+
+  const replies = [];
+  for (const { command } of registeredCommands().filter(({ hidden }) => hidden)) {
+    for (const name of [command, command.toUpperCase()]) {
+      const { message } = makeCommandUpdate({ chatId: 999, command: name, botMention: "Test_Bot" });
+      message.text += " argument";
+      await fallback({
+        message, chat: message.chat, from: message.from, me: FAKE_BOT_INFO,
+        reply: async (text) => replies.push(text),
+      });
+    }
+  }
+  assert.deepEqual(replies, []);
+  assert.ok(canSendHint(999), "known commands must not consume the hint cooldown");
+});
+
+test("exact hidden commands still go through operator authorization", async () => {
+  botClearHintState();
+  const config = makeConfig({ operatorTelegramUserId: "999" });
+  const bot = createBot({ config, status: makeStatus, botInfo: FAKE_BOT_INFO });
+  const denied = makeCommandUpdate({ chatId: 42, command: "export" });
+  denied.message.from.id = 42;
+  assert.deepEqual(await dispatch(bot, denied), []);
+
+  const allowed = makeCommandUpdate({ chatId: 999, command: "digestpreview", botMention: "test_bot" });
+  allowed.message.text += " flat";
+  assert.deepEqual(await dispatch(bot, allowed), [{ chatId: 999, text: DIGEST_PREVIEW_UNAVAILABLE }]);
+});
+
+for (const [command, operatorTelegramUserId, suggestion] of [
+  ["expor", "42", null],
+  ["matchpreviw", null, null],
+  ["digestprevew", "999", null],
+  ["matpreview", "42", "preview"], // closer to hidden /matchpreview
+  ["StAtu", "42", "status"],
+  ["STATUS", "42", "status"],
+  ["pausee", "42", null],
+  ["pausee", "999", "pause"],
+]) {
+  const role = operatorTelegramUserId === "999" ? "operator" : "non-operator";
+  test(`/${command}@Test_Bot suggests ${suggestion ?? "nothing"} (${role})`, async () => {
+    botClearHintState();
+    const config = makeConfig({ operatorTelegramUserId });
+    const bot = createBot({ config, status: makeStatus, botInfo: FAKE_BOT_INFO });
+    const update = makeCommandUpdate({ chatId: 999, command, botMention: "Test_Bot" });
+    assert.deepEqual(await dispatch(bot, update), [
+      { chatId: 999, text: unknownCommandReply(command, suggestion) },
+    ]);
+  });
+}
+
+test("a denied command and ordinary text never trigger hints", async () => {
+  botClearHintState();
+  const config = makeConfig({ allowedChatIds: ["42"] });
+  const bot = createBot({ config, status: makeStatus, botInfo: FAKE_BOT_INFO });
+  const denied = makeCommandUpdate({ chatId: 999, command: "status" });
+  assert.deepEqual(await dispatch(bot, denied), []);
+  const text = makeCommandUpdate({ chatId: 999, command: "expor" });
+  text.message.entities = [];
+  assert.deepEqual(await dispatch(bot, text), []);
 });
 
 test("group chat receives no reply for an unknown command", async () => {

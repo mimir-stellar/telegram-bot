@@ -27,6 +27,7 @@
  * coercion in IDs, amounts, and ordering positions is strictly rejected.
  */
 
+import { USDC_UNIT } from "./units.js";
 import { recordDecodeOutcome } from "./decode-stats.js";
 import { scValToNative, type rpc, xdr } from "@stellar/stellar-sdk";
 import type { StellarConfig } from "../config.js";
@@ -42,7 +43,10 @@ import {
 } from "./generic-decode.js";
 import { getGenericDecoderCapabilityReport } from "./generic-decode.js";
 import type { EventQuarantine } from "./quarantine.js";
+import { scanJsonReplacer } from "./scan-json.js";
+export { scanJsonReplacer };
 
+export { USDC_UNIT };
 export { peekEventName, getGenericDecoderCapabilityReport, DEPTH_LIMIT_REASON, MAX_DECODED_COLLECTION_DEPTH, scValCollectionDepth };
 export { adaptArchivedTypedEvent } from "./archive.js";
 
@@ -88,9 +92,6 @@ export function normalizeMaxDepth(raw?: number): number {
   if (typeof raw !== "number" || !Number.isFinite(raw)) return MAX_DECODED_COLLECTION_DEPTH;
   return Math.max(0, Math.floor(raw));
 }
-
-/** 1 USDC in atomic units. */
-export const USDC_UNIT = 10_000_000n;
 
 /** `WinnerSide` in `mimir-market/src/types.rs`. Unit enums decode to their u32. */
 export const WINNER_SIDE: Record<number, string> = {
@@ -2195,13 +2196,6 @@ export function buildRawEvent(input: RawEventInput): rpc.Api.EventResponse {
   } as unknown as rpc.Api.EventResponse;
 }
 
-/**
- * JSON replacer for `JSON.stringify` that keeps `bigint` values pipeable to
- * `jq` (which has no bigint type) while leaving every other field intact.
- */
-export function scanJsonReplacer(_key: string, value: unknown): unknown {
-  return typeof value === "bigint" ? value.toString() : value;
-}
 
 /**
  * Decode a raw base64 event and return a JSON-ready object.

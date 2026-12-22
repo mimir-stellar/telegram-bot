@@ -3,6 +3,7 @@
  */
 
 import { escapeMd, clip } from "../notifications/format.js";
+import { escapeMdLinkUrl } from "../notifications/link-safety.js";
 import {
   formatUsdc,
   shortAddress,
@@ -12,6 +13,8 @@ import {
 } from "../stellar/decode.js";
 import { txExplorerUrl } from "../stellar/client.js";
 import type { StellarConfig } from "../config.js";
+import { defineCommand } from "./registry.js";
+import { replyMarkdown } from "./runtime.js";
 
 /** Usage instructions when an invalid claim argument is provided. */
 export const CLAIM_USAGE_MESSAGE =
@@ -64,7 +67,7 @@ function eventSummary(event: DecodedEvent): string {
     case "claim_resolved": {
       const winner = escapeMd(winnerSideLabel(p.winnerSide));
       const conf = escapeMd(String(p.confidence));
-      const base = `Resolved: winner ${winner} (${conf}% confidence)`;
+      const base = `Resolved: winner ${winner} \\(${conf}% confidence\\)`;
       if (p.summary) {
         const cleanSummary = p.summary.replace(/[\r\n]+/g, " ").trim();
         if (cleanSummary) {
@@ -79,7 +82,7 @@ function eventSummary(event: DecodedEvent): string {
     case "market_settled": {
       const paid = escapeMd(formatUsdc(p.totalPaid));
       const fees = escapeMd(formatUsdc(p.totalFees));
-      return `Settled: paid ${paid} USDC (fees ${fees} USDC)`;
+      return `Settled: paid ${paid} USDC \\(fees ${fees} USDC\\)`;
     }
     case "challenger_paid": {
       const challenger = escapeMd(shortAddress(p.challenger));
@@ -130,10 +133,25 @@ export function claimTimelineMessage(
 
   const lines = sorted.map((event) => {
     const url = config && event.txHash ? txExplorerUrl(config, event.txHash) : "";
-    const txPart = url ? ` · [tx](${url})` : "";
+    const txPart = url ? ` · [tx](${escapeMdLinkUrl(url)})` : "";
     const summary = eventSummary(event);
     return `· ledger ${event.ledger}${txPart} — ${summary}`;
   });
 
   return [`*Claim \\#${escapeMd(String(resolvedClaimId))}*`, "", ...lines].join("\n");
 }
+
+export const claimCommand = defineCommand({
+  command: "claim",
+  chatAllowlist: true,
+  handler: async (ctx, deps) => {
+    const id = parseClaimArg(ctx.message?.text);
+    if (id === null) {
+      await replyMarkdown(ctx, CLAIM_USAGE_MESSAGE);
+      return;
+    }
+    const events = deps.recentClaimEvents?.() ??
+      deps.status().targets.flatMap((target) => target.lastEvent ?? []);
+    await replyMarkdown(ctx, claimTimelineMessage(id, events, deps.config));
+  },
+});
