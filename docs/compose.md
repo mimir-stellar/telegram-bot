@@ -33,7 +33,7 @@ The `Dockerfile` defines three stages:
 |-----------|----------|---------|
 | `builder` | Full `node_modules` (all deps) + compiled `dist/` | internal base only |
 | `dev`     | Extends `builder` — keeps `devDependencies` (including `tsx`) and the TypeScript source tree. `NODE_ENV=development`. | `docker-compose.mock.yml` |
-| `runner`  | Minimal production image: `dist/` only, no source, no `devDependencies`. `NODE_ENV=production`. | production deploys |
+| `runner`  | Minimal production image: `dist/` only, no source, no `devDependencies`. `NODE_ENV=production`. Starts with `CMD ["node", "dist/index.js"]` so `SIGTERM` reaches the graceful drain directly (see README "Graceful shutdown"). | production deploys |
 
 Both compose services set `build.target: dev`. The mock tooling
 (`mock:rpc`, `mock:poll`) is invoked through `tsx`, a `devDependency`,
@@ -55,7 +55,7 @@ Override any of these by exporting them in your shell or via an `.env` file befo
 
 ## Data Persistence
 
-Bot state is stored in the `mock-data` named volume, mounted at `/app/data`. This means data survives `container restarts and `docker compose down`.
+Bot state is stored in the `mock-data` named volume, mounted at `/app/data`. This is the only writable mount: both service root filesystems are read-only, and no source tree or host path is mounted into the containers. Data survives container restarts and `docker compose down`.
 
 To reset state completely:
 
@@ -66,7 +66,13 @@ docker compose -f docker-compose.mock.yml down -v
 
 ## Security
 
-Both services run as a non-root user, matching the production `Dockerfile`. Do not run the mock stack in production.
+Both services run as a non-root user, matching the production `Dockerfile`, and are hardened in `docker-compose.mock.yml`:
+
+- `read_only: true` — the container root filesystem is read-only. Only the `mock-data` named volume at `/app/data` is mounted writable, so the mock RPC and bot can write cursor, status, and audit state.
+- `cap_drop: [ALL]` — all Linux capabilities are dropped; the services bind unprivileged ports and need none.
+- `security_opt: ["no-new-privileges:true"]` — processes cannot gain new privileges through setuid or setgid binaries.
+
+Do not run the mock stack in production.
 
 ## Common Commands
 

@@ -35,7 +35,7 @@
  * cycle to re-derive its position from a ledger number and re-notify.
  */
 
-import { pathToFileURL } from "node:url";
+import { isDirectExecution } from "../cli.js";
 
 import type { rpc } from "@stellar/stellar-sdk";
 
@@ -799,8 +799,7 @@ async function main(): Promise<void> {
 
 // Only when executed directly, not when imported by the poller. The audit
 // report has its own entrypoint (src/audit-cli.ts) that calls runAuditCli().
-const invokedPath = process.argv[1];
-if (invokedPath && import.meta.url === pathToFileURL(invokedPath).href) {
+if (isDirectExecution(import.meta.url)) {
   main().catch((err: unknown) => {
     console.error(err instanceof Error ? err.message : err);
     process.exit(1);

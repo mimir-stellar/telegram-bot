@@ -386,6 +386,10 @@ export interface PollerStatus {
   lockFile: string | null;
   /** Pid recorded in the lock while this process holds it. */
   lockPid: number | null;
+  /** Hostname recorded in the lock while this process holds it. */
+  lockHostname?: string | null;
+  /** ISO-8601 acquisition timestamp recorded in the lock while this process holds it. */
+  lockAcquiredAt?: string | null;
   /** In-memory cursor state is newer than the persisted file. */
   pendingFlush: boolean;
   lastFlushAt: number | null;
@@ -775,6 +779,10 @@ const CONSECUTIVE_FAILURE_THRESHOLDS = [5, 10, 25, 50, 100];
 export interface PollerDeps {
   config: BotConfig;
   server: rpc.Server;
+  /** Test-only observation point after a state-write boundary; throw to inject a crash. */
+  onStateWriteCheckpoint?: (
+    checkpoint: "cursor-temp-written" | "cursor-renamed" | "backup-copied" | "backup-metadata-renamed",
+  ) => void | Promise<void>;
   /**
    * Optional metrics registry. When provided, the poller increments counters
    * on every observable event. When absent (e.g. in tests that don't need it),
@@ -2470,6 +2478,8 @@ export function createPoller(deps: PollerDeps) {
     ledgerCache: { hits: 0, misses: 0 },
     lockFile: null,
     lockPid: null,
+    lockHostname: null,
+    lockAcquiredAt: null,
     pendingFlush: false,
     lastFlushAt: null,
     suppressedLogs: 0,
@@ -2544,6 +2554,8 @@ export function createPoller(deps: PollerDeps) {
     if (!lock) return;
     instanceLock = null;
     status.lockPid = null;
+    status.lockHostname = null;
+    status.lockAcquiredAt = null;
     await lock.release();
     console.log(`[poller] instance lock released`);
   }
@@ -2941,12 +2953,15 @@ export function createPoller(deps: PollerDeps) {
       // that sends the next start back to the beginning of the retained window.
       const tmp = `${config.cursorFile}.tmp`;
       await writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+      await deps.onStateWriteCheckpoint?.("cursor-temp-written");
       await rename(tmp, config.cursorFile);
+      await deps.onStateWriteCheckpoint?.("cursor-renamed");
       // Copy the committed file to the backup. `copyFile` is not atomic
       // cross-filesystem, but the backup is always at least one generation
       // older than the primary — a crash here leaves the primary intact.
       const backupFile = `${config.cursorFile}.bak`;
       await copyFile(config.cursorFile, backupFile);
+      await deps.onStateWriteCheckpoint?.("backup-copied");
       try {
         const meta: CursorBackupMetadata = {
           version: payload.version,
@@ -2961,6 +2976,7 @@ export function createPoller(deps: PollerDeps) {
           ),
         };
         await writeBackupMetadata(config.cursorFile, meta);
+        await deps.onStateWriteCheckpoint?.("backup-metadata-renamed");
       } catch (metaErr) {
         Logger.warn("poller", `[poller] could not persist backup metadata: ${errorMessage(metaErr)}`);
       }
@@ -4315,6 +4331,8 @@ export function createPoller(deps: PollerDeps) {
         instanceLock = await acquireInstanceLock(lockFile);
         status.lockFile = instanceLock.path;
         status.lockPid = instanceLock.payload.pid;
+        status.lockHostname = instanceLock.payload.hostname;
+        status.lockAcquiredAt = instanceLock.payload.acquiredAt;
         console.log(
           `[poller] instance lock acquired pid=${instanceLock.payload.pid} file=${instanceLock.path}`,
         );
@@ -4542,10 +4560,11 @@ export function createPoller(deps: PollerDeps) {
       if (digestCheckpoint) {
         await digestCheckpoint.flush();
       }
+      const releasePromise = releaseInstanceLock();
       // Best-effort: the process may be exiting, but a final snapshot that says
-      // `running: false` is what tells a supervisor the stop was deliberate.
+      // `running: false` (and `instanceLock: null`) tells a supervisor the stop was deliberate.
       void persistStatus();
-      await releaseInstanceLock();
+      await releasePromise;
     },
 
     /**
@@ -4615,8 +4634,8 @@ export function createPoller(deps: PollerDeps) {
       }
 
       status.running = false;
-      await persistStatus();
       await releaseInstanceLock();
+      await persistStatus();
       return { drained, flushed, waitedMs: Math.max(0, now() - startedAt) };
     },
 
@@ -4642,6 +4661,10 @@ export function createPoller(deps: PollerDeps) {
     /** Bounded recent canonical event summaries retained in memory for `/events`. */
     recentEvents(): readonly CanonicalEventSummary[] {
       return recentEvents.list();
+    },
+
+    recentClaimEvents(): readonly DecodedEvent[] {
+      return recentEvents.claimEvents();
     },
 
     /**

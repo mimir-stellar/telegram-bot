@@ -38,12 +38,10 @@
  *   130 — replay cancelled via SIGINT (committed progress flushed, resumable)
  */
 
-import { pathToFileURL } from "node:url";
-
+import { isDirectExecution } from "./cli.js";
 import { runReplayCli } from "./stellar/replay.js";
 
-const invokedPath = process.argv[1];
-if (invokedPath && import.meta.url === pathToFileURL(invokedPath).href) {
+if (isDirectExecution(import.meta.url)) {
   void runReplayCli()
     .then(({ exitCode }) => {
       if (exitCode !== 0) process.exit(exitCode);

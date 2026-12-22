@@ -24,6 +24,9 @@ services:
     command: ["node", "dist/stellar/mock-rpc.js"]
     ports:
       - "8000:8000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     volumes:
       - mock-data:/app/data
     restart: unless-stopped
@@ -50,6 +53,9 @@ services:
     depends_on:
       mock-rpc:
         condition: service_healthy
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     volumes:
       - mock-data:/app/data
     restart: unless-stopped

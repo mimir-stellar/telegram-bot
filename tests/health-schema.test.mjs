@@ -99,6 +99,8 @@ function coldStartStatus(overrides = {}) {
     ledgerCache: { hits: 0, misses: 0 },
     lockFile: null,
     lockPid: null,
+    lockHostname: null,
+    lockAcquiredAt: null,
     pendingFlush: false,
     lastFlushAt: null,
     suppressedLogs: 0,
@@ -138,6 +140,9 @@ function healthyStatus() {
     // An old error that later cycles recovered from.
     lastError: { at: NOW - 1_800_000, message: "getEvents failed: socket hang up" },
     lastFlushAt: NOW - 10_000,
+    lockPid: 4242,
+    lockHostname: "mimir-worker-01",
+    lockAcquiredAt: new Date(NOW - 3_600_000).toISOString(),
     deadLetter: { depth: 1, enqueued: 2, replayed: 1, dropped: 0 },
     targets: [
       target("market", {
@@ -263,6 +268,17 @@ test("a healthy report matches the schema", () => {
   const report = served(healthyStatus(), provenanceDerivedAndEmpty);
   assert.equal(report.status, "ok");
   assert.equal(report.poller.targets[0].cursorPreview.endsWith("…"), true);
+  assert.deepEqual(report.poller.instanceLock, {
+    pid: 4242,
+    hostname: "mimir-worker-01",
+    ageMs: 3_600_000,
+  });
+  assert.deepEqual(validate(schema, report), []);
+});
+
+test("omitting the optional poller.instanceLock field stays v1-compatible", () => {
+  const report = served(healthyStatus(), provenanceDerivedAndEmpty);
+  delete report.poller.instanceLock;
   assert.deepEqual(validate(schema, report), []);
 });
 
@@ -278,6 +294,7 @@ test("a cold-start report matches the schema", () => {
   assert.equal(report.status, "ok");
   assert.equal(report.poller.lastSuccessAt, null);
   assert.equal(report.poller.chainClockSkewMs, null);
+  assert.equal(report.poller.instanceLock, null);
   assert.equal(report.poller.targets[0].cursorPreview, null);
   assert.deepEqual(validate(schema, report), []);
 });
@@ -328,8 +345,12 @@ test("removing, renaming or retyping a field fails validation", () => {
 });
 
 test("every v1 object permits additions and requires each stable field", () => {
-  // Only these two are left out of a provenance entry when they do not apply.
-  const optional = new Set(["$.config.entries[].derivedFrom", "$.config.entries[].emptyDeclaration"]);
+  // Optional v1 fields omitted when they do not apply (or on older v1 producers).
+  const optional = new Set([
+    "$.poller.instanceLock",
+    "$.config.entries[].derivedFrom",
+    "$.config.entries[].emptyDeclaration",
+  ]);
   const visit = (node, where) => {
     if (node.properties !== undefined) {
       assert.equal(node.additionalProperties, true, `${where} must permit additive fields`);

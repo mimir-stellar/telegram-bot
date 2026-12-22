@@ -31,6 +31,7 @@ gitignored, so a fresh checkout has to be built once.
 | `build` | `tsc -p tsconfig.json` | Compiles `src/` to `dist/`, type-checking on the way. The build command used by every other script and by the Docker image. | None | No | No — this *is* the build |
 | `typecheck` | `tsc -p tsconfig.json --noEmit` | Type-checks the whole project without emitting any output. | None | No | No |
 | `check:root-files` | `node scripts/check-root-files.mjs` | Checks tracked root-level files against the reviewed allowlist in `scripts/root-files-allowlist.mjs`; reports unapproved paths and exits non-zero. | None | No | No — reads the Git index only |
+| `check:config-refs` | `node scripts/check-config-references.mjs` | Checks that every tracked root-level config file (`*.config.js`/`*.configs.mjs`, `tsconfig*.json`, `docker-compose*.yml`, `.*rc`, `.env*`) is named by at least one tracked non-markdown file other than itself. Convention-loaded files (`package.json`, `.nvmrc`, `railway.json`, ...) are exempt through the commented `CONVENTION_REFERENCED_CONFIG_FILES` map; anything else must be wired into a script, CI step or test, or deleted. | None | No | No |
 | `lockfile:check` | `node scripts/check-lockfile.mjs` | Offline consistency check of `package-lock.json` against `package.json`: lockfile version 3, root dependency ranges in sync, every package resolved to a `registry.npmjs.org` tarball with a `sha512` integrity hash, every direct dependency pinned at the top level, and no `hasInstallScript: true` package outside the reviewed `INSTALL_SCRIPT_ALLOWLIST`. | None | No — reads only `package.json` and `package-lock.json` | No |
 | `lockfile:reproduce` | `node scripts/check-lockfile.mjs --reproduce` | Runs the same consistency check and additionally asks npm to regenerate the lockfile from itself in a scratch directory, failing if the resolved package set changes. The repository working tree is never written to. | None | Yes — `npm install` in the scratch directory fetches from `registry.npmjs.org` | No |
 | `scripts:check` | `node scripts/check-script-entries.mjs` | Offline check that every `src/`, `scripts/` and `dist/` entry referenced by a `package.json` script exists. A `dist/*.js` entry also passes when its `src/*.ts` source exists, since `dist/` is gitignored build output. Exits 1 listing any missing entry. | None | No — reads `package.json` and the working tree | No |
@@ -58,7 +59,7 @@ gitignored, so a fresh checkout has to be built once.
 | `doctor` | `tsx src/doctor-cli.ts` | One-command environment check: Node version against `engines.node`, presence of the `.env` file, writability of the cursor directory, contract-id format, bot-token shape and chat-id format. Exits non-zero when any check fails; secret values are never printed. | None — it is a diagnostic. It reads `DOTENV_CONFIG_PATH`, `CURSOR_FILE`, `MARKET_CONTRACT_ID`, `SQUAD_CONTRACT_ID`, `BOT_TOKEN`, `TELEGRAM_CHAT_ID` and `MIMIR_PROFILE` from the environment or the `.env` file and reports on them | No — deliberately contacts no external service | No |
 | `support-bundle` | `tsx src/support-bundle.ts` | Generates a redacted operator support bundle as JSON: doctor results, status/cursor/counters schema versions, health (when `--health-url` is supplied) and bounded error summaries. Flags: `--status`, `--cursor`, `--counters`, `--health-url`, `--out`. Tokens, private messages and complete environment dumps are never included. See [docs/support-bundle.md](support-bundle.md). | None required. Reads `STATUS_FILE`, `CURSOR_FILE`, `COUNTERS_FILE`, `DOTENV_CONFIG_PATH` and the same diagnostic variables as `doctor` | No external network. An optional `--health-url` probe normally targets the loopback health listener | No |
 | `rpc-compare` | `tsx src/rpc-compare-cli.ts` | Reads the same contract and ledger range from two Soroban RPC endpoints and diffs the results, reporting missing, extra and differing events. Intended for operators switching RPC providers. Flags: `--rpc-a`, `--rpc-b`, `--contract` (all required), `--from`, `--to`, `--pages`, `--budget`, `--json`. | None — the endpoints and the contract id come from the command line, not the environment | Yes — contacts both RPC endpoints | No |
-| `scan-diff` | `tsx src/scan-diff-cli.ts` | Compares two JSON scan reports (`<before.json> <after.json>`) and prints added, removed, and changed events sorted by ledger and id. Exits `0` when identical, `1` when differences are found, and `2` on usage or input errors. | None | No — reads local JSON files only | No |
+| `scan-diff` | `tsx src/scan-diff-cli.ts` | Compares two JSON scan reports or streams two JSONL event archives (`<before> <after>`) keyed by canonical `eventKey` identity (`id` -> `eventId` -> `v2:` composite) with bounded line and event buffers. Auto-detects `.jsonl`/`.ndjson` (or pass `--jsonl`). `--json` (in any position) prints a versioned document described by [`docs/schemas/scan-diff.schema.json`](schemas/scan-diff.schema.json) (including `mode: "jsonl"` and `summary` for streamed archives); errors stay as text on stderr. Optional bounds: `--max-buffered-events <n>` (default `10000`), `--max-line-bytes <n>` (default `65536`). Exits `0` when identical, `1` when differences are found, and `2` on usage, parse, schema, identity, or memory-bound errors. | None | No — reads local JSON/JSONL files only | No |
 
 ## Notes
 
@@ -103,6 +104,17 @@ not only Node 22.
 `./data/audit.jsonl` and take an explicit path through `--file`. The
 `AUDIT_FILE` environment variable configures where the *bot* writes the audit
 log; the two report CLIs do not read it.
+
+**Shared CLI entrypoint and usage-error exit codes.** Command-line tools share
+`isDirectExecution()` and `CliUsageError` from `src/cli.ts`
+so direct execution behaves identically under `tsx src/...ts`, `node dist/...js`,
+relative paths, and symlinked invocations (while importing a CLI module in tests
+never executes `main()`). Argument and flag errors use `EXIT_USAGE` (`4`, from
+`src/exitCodes.ts`) consistently across `mock-run`
+(`mock:poll`), `mock-rpc` (`mock:rpc`), `cursor-cli`, `doctor-cli`, `config-cli`,
+and `seedCursor` (tools with pre-existing documented `0/1/2` contracts such as
+`replay`, `scan-diff`, `rpc-compare`, `dlq`, `render`, and `analytics:export`
+retain their documented codes).
 
 **Script entry check.** `npm run scripts:check` (run in CI) fails when a
 `package.json` script names a `src/`, `scripts/` or `dist/` entry file that

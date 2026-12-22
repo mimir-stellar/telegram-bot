@@ -8,7 +8,8 @@
 
 import { access, mkdir, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+
+import { CliUsageError, EXIT_ERROR, exitCodeForCliError, isDirectExecution } from "../cli.js";
 
 /** Opaque Soroban paging cursor shape used throughout this repo. */
 export type OpaqueCursor = string;
@@ -152,7 +153,7 @@ function parseOptionalLedger(raw: string | undefined, label: string): number | u
   if (raw === undefined) return undefined;
   const n = Number(raw);
   if (!Number.isInteger(n) || n < 0) {
-    throw new Error(`${label} must be a non-negative integer; got "${raw}"`);
+    throw new CliUsageError(`${label} must be a non-negative integer; got "${raw}"`);
   }
   return n;
 }
@@ -189,10 +190,9 @@ async function main(): Promise<void> {
   );
 }
 
-const invokedPath = process.argv[1];
-if (invokedPath && import.meta.url === pathToFileURL(invokedPath).href) {
+if (isDirectExecution(import.meta.url)) {
   main().catch((err: unknown) => {
     console.error(err instanceof Error ? err.message : err);
-    process.exit(1);
+    process.exit(exitCodeForCliError(err, EXIT_ERROR));
   });
 }

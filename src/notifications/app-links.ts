@@ -7,9 +7,10 @@
  * withdrawals, admin records, undecodable payloads — returns null so it earns
  * no button rather than a link to the wrong place.
  *
- * `baseUrl` is `MIMIR_APP_URL`, validated as an https origin when the config
- * is loaded. It is checked again here so a hand-built config object cannot
- * point the button at a non-https or unparseable origin.
+ * `baseUrl` is `MIMIR_APP_URL`, validated at config load against the shared
+ * link policy (https, or loopback http in the mock profile). It is checked
+ * again here so a hand-built config object cannot point the button at a
+ * non-https or unparseable origin.
  *
  * ── Privacy contract (#924) ────────────────────────────────────────────────
  * Every emitted URL passes through {@link sanitizeShareLink}. That helper

@@ -17,7 +17,8 @@
  *     - defines `builder`, `dev`, and `runner` stages
  *     - `dev` extends `builder` (not an external image)
  *     - `runner` omits devDependencies (`--omit=dev`); `dev` does not
- *     - `runner` CMD starts `npm start`; the `dev` stage has no such CMD
+ *     - `runner` CMD runs `node dist/index.js` directly; the `dev` stage has no
+ *       production start CMD
  *     - `dev` sets NODE_ENV=development and the same non-root UID/GID
  *     - `dev` appears before `runner`; exactly three FROM statements
  *     - base images stay pinned to node:20-alpine (no unrelated upgrades)
@@ -25,6 +26,12 @@
  *     - both services set `target: dev`; neither targets `runner`
  *     - mock-rpc runs the mock RPC entry point; bot runs the mock poller
  *     - both services reference `Dockerfile` with `context: .`
+ *     - both services use read-only root filesystems, drop ALL capabilities,
+ *       and set no-new-privileges
+ *     - the only volume mount is the writable `mock-data:/app/data` named
+ *       volume; no bind mounts or extra writable mounts are allowed
+ *     - boundary: the hardening validator rejects a writable bind mount,
+ *       a read-only data volume, a writable root filesystem, and missing caps
  *   Cross-cutting
  *     - tsx is in devDependencies, not dependencies
  *     - `mock:rpc` and `mock:poll` invoke tsx; `start` uses compiled dist/
@@ -111,17 +118,20 @@ test("Dockerfile: dev stage does NOT omit devDependencies", () => {
   );
 });
 
-test("Dockerfile: runner stage CMD starts the production server (npm start)", () => {
-  assert.ok(
-    runnerStageBlock().includes("npm") && runnerStageBlock().includes("start"),
-    "runner CMD must invoke 'npm start'",
+test("Dockerfile: runner stage CMD starts the production server (node dist/index.js)", () => {
+  // Exec form with node as PID 1 so SIGTERM reaches the drain handlers; see
+  // tests/dockerfile-cmd.test.mjs for the wrapper-rejection cases.
+  assert.match(
+    runnerStageBlock(),
+    /^CMD\s+\["node",\s*"dist\/index\.js"\]\s*$/m,
+    'runner CMD must be ["node", "dist/index.js"]',
   );
 });
 
 test("Dockerfile: dev stage carries no production 'npm start' CMD", () => {
   const cmdLine = devStageBlock().match(/^CMD\s+(.+)$/m)?.[1] ?? "";
   assert.ok(
-    !cmdLine.includes('"start"'),
+    !cmdLine.includes('"start"') && !cmdLine.includes("dist/index.js"),
     `dev stage must not default to 'npm start' (it is the mock/dev image), got CMD: ${cmdLine}`,
   );
 });
@@ -225,6 +235,144 @@ test("docker-compose.mock.yml: both build contexts are the repo root (.)", () =>
   const bot = extractServiceBlock(composeText, "bot");
   assert.ok(/context:\s*\.(\s|$)/.test(rpc ?? ""), "mock-rpc build context must be '.'");
   assert.ok(/context:\s*\.(\s|$)/.test(bot ?? ""), "bot build context must be '.'");
+});
+
+// ---------------------------------------------------------------------------
+// docker-compose.mock.yml — container hardening
+// ---------------------------------------------------------------------------
+
+const COMPOSE_SERVICES = ["mock-rpc", "bot"];
+
+/** List entries under a service's `volumes:` key (6-space indented `- ...`). */
+function serviceVolumes(block) {
+  const lines = block.split(/\r?\n/);
+  const start = lines.findIndex((line) => /^    volumes:\s*$/.test(line));
+  if (start === -1) return [];
+  const entries = [];
+  for (let i = start + 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^\s*$/.test(line) || /^\s*#/.test(line)) continue;
+    const match = /^      -\s+(.+?)\s*$/.exec(line);
+    if (!match) break;
+    entries.push(match[1].replace(/^["']|["']$/g, ""));
+  }
+  return entries;
+}
+
+/** Split `source:target[:mode]` for the simple mount forms used in compose. */
+function parseMount(spec) {
+  const [source, target, ...rest] = spec.split(":");
+  return { source, target, mode: rest.join(":") || "rw" };
+}
+
+/**
+ * Return a list of hardening violations for one service block.
+ * The only writable mount must be the `mock-data` volume at `/app/data`;
+ * no bind mount (host path) is permitted.
+ */
+function hardeningViolations(name, block) {
+  if (!block) return [`${name}: service not found`];
+  const violations = [];
+
+  if (!/^\s*read_only:\s*true\s*$/m.test(block)) {
+    violations.push(`${name}: root filesystem is not read-only`);
+  }
+  if (
+    !/^\s*cap_drop:\s*(?:\[\s*["']?ALL["']?\s*\]|$)/m.test(block) ||
+    (/^\s*cap_drop:\s*$/m.test(block) && !/^\s*-\s*["']?ALL["']?\s*$/m.test(block))
+  ) {
+    violations.push(`${name}: does not drop ALL capabilities`);
+  }
+  if (
+    !/^\s*security_opt:\s*\[\s*["']?no-new-privileges:true["']?\s*\]\s*$/m.test(block) &&
+    !/^\s*security_opt:\s*$/m.test(block)
+  ) {
+    violations.push(`${name}: does not set no-new-privileges`);
+  } else if (
+    /^\s*security_opt:\s*$/m.test(block) &&
+    !/^\s*-\s*["']?no-new-privileges:true["']?\s*$/m.test(block)
+  ) {
+    violations.push(`${name}: does not set no-new-privileges`);
+  }
+
+  const mounts = serviceVolumes(block).map(parseMount);
+  if (mounts.length === 0) {
+    violations.push(`${name}: no data volume mounted`);
+  }
+  for (const mount of mounts) {
+    const isBind = mount.source.startsWith(".") || mount.source.startsWith("/") || mount.source.startsWith("~");
+    if (isBind) {
+      violations.push(`${name}: binds host path '${mount.source}' into the container`);
+    }
+    if (mount.source !== "mock-data" || mount.target !== "/app/data") {
+      violations.push(`${name}: unexpected mount '${mount.source}:${mount.target}' (only mock-data:/app/data is allowed)`);
+    }
+    if (mount.mode.split(",").includes("ro")) {
+      violations.push(`${name}: data volume is mounted read-only; the bot and mock RPC must write state`);
+    }
+  }
+  return violations;
+}
+
+for (const name of COMPOSE_SERVICES) {
+  test(`docker-compose.mock.yml: ${name} uses a read-only root filesystem`, () => {
+    const block = extractServiceBlock(composeText, name);
+    assert.ok(block, `${name} service not found`);
+    assert.match(block, /^\s*read_only:\s*true\s*$/m, `${name} must set read_only: true`);
+  });
+
+  test(`docker-compose.mock.yml: ${name} drops ALL Linux capabilities`, () => {
+    const block = extractServiceBlock(composeText, name);
+    assert.ok(block, `${name} service not found`);
+    assert.ok(
+      /^\s*cap_drop:\s*\[\s*["']?ALL["']?\s*\]\s*$/m.test(block) ||
+        (/^\s*cap_drop:\s*$/m.test(block) && /^\s*-\s*["']?ALL["']?\s*$/m.test(block)),
+      `${name} must drop ALL capabilities (cap_drop: [ALL])`,
+    );
+  });
+
+  test(`docker-compose.mock.yml: ${name} sets no-new-privileges`, () => {
+    const block = extractServiceBlock(composeText, name);
+    assert.ok(block, `${name} service not found`);
+    assert.ok(
+      /no-new-privileges:true/.test(block),
+      `${name} must set security_opt no-new-privileges:true`,
+    );
+  });
+
+  test(`docker-compose.mock.yml: ${name} mounts only the writable mock-data volume at /app/data`, () => {
+    const block = extractServiceBlock(composeText, name);
+    assert.ok(block, `${name} service not found`);
+    const violations = hardeningViolations(name, block);
+    assert.deepEqual(violations, [], violations.join("; "));
+    const mounts = serviceVolumes(block);
+    assert.deepEqual(mounts, ["mock-data:/app/data"]);
+  });
+}
+
+test("docker-compose.mock.yml: top-level volumes declare only mock-data", () => {
+  const volumesBlock = composeText.split(/^volumes:\s*$/m)[1] ?? "";
+  const names = volumesBlock
+    .split(/\r?\n/)
+    .map((line) => /^  ([a-z][a-z0-9_-]*):\s*$/.exec(line)?.[1])
+    .filter(Boolean);
+  assert.deepEqual(names, ["mock-data"]);
+});
+
+test("docker-compose.mock.yml: hardening validator rejects unsafe mounts and flags", () => {
+  const unsafe = [
+    "  bot:",
+    "    read_only: false",
+    "    volumes:",
+    "      - ./:/app:rw",
+    "      - mock-data:/app/data:ro",
+    "",
+  ].join("\n");
+  const violations = hardeningViolations("bot", unsafe);
+  assert.ok(violations.some((v) => v.includes("not read-only")), violations.join("; "));
+  assert.ok(violations.some((v) => v.includes("does not drop ALL capabilities")), violations.join("; "));
+  assert.ok(violations.some((v) => v.includes("binds host path")), violations.join("; "));
+  assert.ok(violations.some((v) => v.includes("data volume is mounted read-only")), violations.join("; "));
 });
 
 // ---------------------------------------------------------------------------

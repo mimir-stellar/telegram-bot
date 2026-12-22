@@ -39,6 +39,9 @@ jobs:
       - name: Check tracked root-level files
         run: npm run check:root-files
 
+      - name: Check root-level config files are referenced
+        run: npm run check:config-refs
+
   build:
     needs: scan-secrets
     runs-on: ubuntu-latest

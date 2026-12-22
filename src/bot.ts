@@ -34,6 +34,7 @@ import {
   operatorAllowed,
   registeredCommands,
   validateCommandCatalogue,
+  visibleCommandMetadata,
   type CommandDeps,
   type CommandModule,
 } from "./commands/index.js";
@@ -79,9 +80,13 @@ export {
 } from "./commands/runtime.js";
 export {
   aboutMessage,
+  activityCommand,
+  activityWindow,
   categoriesMessage,
   eventsMessage,
   eventsPage,
+  resolveActivityEvents,
+  toActivityEvent,
   helpMessage,
   contractsMessage,
   healthMessage,
@@ -297,8 +302,8 @@ export function registerCommandHandlers(bot: Bot | CommandRegistrar, deps: BotDe
   if (typeof registrar.on === "function") {
     registerUnknownCommandFallback(
       registrar as Required<Pick<CommandRegistrar, "on">>,
-      deps.config,
-      modules.map(({ command }) => command),
+      deps,
+      new Set(modules.map(({ command }) => command)),
     );
   }
 }
@@ -335,9 +340,17 @@ async function dispatch(
  */
 function registerUnknownCommandFallback(
   bot: Required<Pick<CommandRegistrar, "on">>,
-  config: BotConfig,
-  knownCommandNames: readonly string[],
+  deps: BotDeps,
+  knownCommandNames: ReadonlySet<string>,
 ): void {
+  // Recognise every registered command, but suggest only what this user's menu advertises.
+  const { config } = deps;
+  const visible = visibleCommandMetadata(config, deps);
+  const operatorSuggestions = visible.map(({ command }) => command);
+  const publicSuggestions = visible
+    .filter(({ operatorOnly }) => !operatorOnly)
+    .map(({ command }) => command);
+
   bot.on("message:entities:bot_command", async (ctx: Context) => {
     if (ctx.chat?.type !== "private") return;
 
@@ -357,13 +370,18 @@ function registerUnknownCommandFallback(
     if (isCommandForAnotherBot(ctx)) return;
 
     // Already handled by a known-command handler — do nothing.
-    if (knownCommandNames.includes(cmdName)) return;
+    if (knownCommandNames.has(cmdName)) return;
+
+    // grammy matches case-sensitively. Correct casing only for advertised commands.
+    const candidates = isOperator(ctx, config) ? operatorSuggestions : publicSuggestions;
+    const normalized = cmdName.toLowerCase();
+    if (knownCommandNames.has(normalized) && !candidates.includes(normalized)) return;
 
     // Rate-limit: one hint per chat per HINT_COOLDOWN_MS.
     const chatId = ctx.chat.id;
     if (!canSendHint(chatId)) return;
 
-    const reply = unknownCommandReply(cmdName, closestCommand(cmdName, knownCommandNames), config.locale);
+    const reply = unknownCommandReply(cmdName, closestCommand(cmdName, candidates), config.locale);
     try {
       await ctx.reply(reply);
       recordHint(chatId);
