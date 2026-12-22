@@ -16,7 +16,6 @@ export const ROOT_FILE_ALLOWLIST = new Set([
   "docker-compose.mock.yml",
   "package-lock.json",
   "package.json",
-  "postcss.configs.mjs",
   "railway.json",
   "tsconfig.json",
 ]);

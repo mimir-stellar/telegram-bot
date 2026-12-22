@@ -92,16 +92,16 @@ export function buildActivitySummary(
 
 export function activitySummaryMessage(summary: ActivitySummary): string {
   const lines: string[] = [
-    `"**Activity summary**"`,
+    `*Activity summary*`,
     `Window: ${escapeMd(String(summary.window.from))} — ${escapeMd(String(summary.window.to))}`,
-    `- Claims created: ${summary.claimsCreated}`,
-    `- Claims challenged: ${summary.claimsChallenged}`,
-    `- Claims resolved: ${summary.claimsResolved}`,
-    `- Squad deposits: ${summary.squadDeposits}`,
-    `- Squad withdrawals: ${summary.squadWithdrawals}`,
-    `- Other events: ${summary.other}`,
-    `- Total stake: ${escapeMd(formatUsdc(summary.totalStake))}`,
-    `- Total deposit volume: ${escapeMd(formatUsdc(summary.totalDepositVolume))}`,
+    `\\- Claims created: ${escapeMd(String(summary.claimsCreated))}`,
+    `\\- Claims challenged: ${escapeMd(String(summary.claimsChallenged))}`,
+    `\\- Claims resolved: ${escapeMd(String(summary.claimsResolved))}`,
+    `\\- Squad deposits: ${escapeMd(String(summary.squadDeposits))}`,
+    `\\- Squad withdrawals: ${escapeMd(String(summary.squadWithdrawals))}`,
+    `\\- Other events: ${escapeMd(String(summary.other))}`,
+    `\\- Total stake: ${escapeMd(formatUsdc(summary.totalStake))}`,
+    `\\- Total deposit volume: ${escapeMd(formatUsdc(summary.totalDepositVolume))}`,
   ];
 
   return lines.join("\n");

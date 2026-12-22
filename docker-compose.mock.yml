@@ -3,6 +3,10 @@ version: "3.9"
 # Local mock stack for demo purposes.
 # Usage: docker compose -f docker-compose.mock.yml up
 
+# Both services build the `dev` Dockerfile stage, which extends the builder
+# stage and keeps devDependencies (including tsx) and the TypeScript sources.
+# The production `runner` stage omits them, so this stack must not use it.
+
 # The mock RPC and the bot share the same non-root UID/GID as the
 # production Dockerfile so the named volume for data/ is writable.
 services:
@@ -10,14 +14,19 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      target: dev
     image: mimir-mock-rpc:local
     environment:
       MIMIR_PROFILE: mock
       NODE_ENV: development
     # Runtime image has production deps only (no tsx), so run the compiled JS.
+    # The dev build target also ships tsx, so `npm run mock:rpc` works too.
     command: ["node", "dist/stellar/mock-rpc.js"]
     ports:
       - "8000:8000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     volumes:
       - mock-data:/app/data
     restart: unless-stopped
@@ -32,6 +41,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      target: dev
     image: mimir-bot:local
     environment:
       MIMIR_PROFILE: mock
@@ -43,6 +53,9 @@ services:
     depends_on:
       mock-rpc:
         condition: service_healthy
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     volumes:
       - mock-data:/app/data
     restart: unless-stopped

@@ -29,7 +29,13 @@ import { mkdir, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { networkLabel, type BotConfig } from "./config.js";
+import {
+  buildInstanceLockSnapshot,
+  type InstanceLockSnapshot,
+} from "./instanceLock.js";
 import type { PollerStatus } from "./poller.js";
+
+export type { InstanceLockSnapshot };
 
 /** Bumped when the shape of the snapshot changes incompatibly. */
 export const STATUS_SCHEMA_VERSION = 1;
@@ -141,6 +147,8 @@ export interface StatusSnapshot {
   /** Bounded description of the most recent per-send timeout, or null. */
   lastSendTimeout: string | null;
   lastError: { at: number; message: string } | null;
+  /** Owner and age of the active exclusive instance lock, or null when not held. */
+  instanceLock: InstanceLockSnapshot | null;
   targets: StatusTargetSnapshot[];
 }
 
@@ -206,6 +214,19 @@ export function buildStatusSnapshot(
     lastError: status.lastError
       ? { at: status.lastError.at, message: boundText(status.lastError.message) }
       : null,
+    instanceLock: buildInstanceLockSnapshot(
+      {
+        pid: status.lockPid,
+        hostname: status.lockHostname,
+        acquiredAt: status.lockAcquiredAt,
+      },
+      now,
+      [
+        config.botToken,
+        ...(config.chatId ? [config.chatId] : []),
+        ...(config.chatIds ?? []),
+      ],
+    ),
     targets: status.targets.map((target) => ({
       source: target.source,
       contractId: target.contractId,

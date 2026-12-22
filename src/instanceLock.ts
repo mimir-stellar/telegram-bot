@@ -14,11 +14,85 @@ import { mkdir, open, readFile, unlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
+import { redactText } from "./redact.js";
+
+/** RFC 1035 maximum hostname length; bounds lock owner hostnames in status/health. */
+export const MAX_LOCK_HOSTNAME_CHARS = 255;
+
 export interface LockPayload {
   version: 1;
   pid: number;
   hostname: string;
   acquiredAt: string;
+}
+
+/**
+ * Redacted, secret-free summary of the active instance lock for persisted
+ * status snapshots and health reports. Never includes the lock file path or
+ * any runtime secret.
+ */
+export interface InstanceLockSnapshot {
+  /** Process ID of the lock owner. */
+  pid: number;
+  /** Hostname recorded in the lock payload (bounded single-line text), or null. */
+  hostname: string | null;
+  /** Milliseconds elapsed since the lock was acquired, or null when unavailable/invalid. */
+  ageMs: number | null;
+}
+
+export interface InstanceLockOwnerInput {
+  pid?: number | null | undefined;
+  hostname?: string | null | undefined;
+  acquiredAt?: string | null | undefined;
+}
+
+/**
+ * Compute non-negative lock age in whole milliseconds from an ISO-8601
+ * acquisition timestamp. Returns `null` when the timestamp is missing or
+ * unparseable, and clamps future timestamps (clock skew) to `0`.
+ */
+export function computeLockAgeMs(
+  acquiredAt: string | null | undefined,
+  nowMs: number = Date.now(),
+): number | null {
+  if (typeof acquiredAt !== "string" || acquiredAt.trim().length === 0) return null;
+  if (!Number.isFinite(nowMs)) return null;
+  const acquiredMs = Date.parse(acquiredAt);
+  if (!Number.isFinite(acquiredMs)) return null;
+  return Math.max(0, Math.floor(nowMs - acquiredMs));
+}
+
+/**
+ * Build a secret-free, bounded instance lock snapshot from poller lock fields.
+ * Returns `null` when no valid lock owner PID is active.
+ */
+export function buildInstanceLockSnapshot(
+  input: InstanceLockOwnerInput,
+  nowMs: number = Date.now(),
+  secrets?: readonly string[],
+): InstanceLockSnapshot | null {
+  const pid = input.pid;
+  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0) {
+    return null;
+  }
+
+  let hostname: string | null = null;
+  if (typeof input.hostname === "string") {
+    const collapsed = input.hostname.replace(/\s+/g, " ").trim();
+    if (collapsed.length > 0) {
+      const redacted = redactText(collapsed, {
+        maxLen: MAX_LOCK_HOSTNAME_CHARS,
+        ...(secrets ? { secrets } : {}),
+      });
+      hostname = redacted.length > 0 ? redacted : null;
+    }
+  }
+
+  return {
+    pid,
+    hostname,
+    ageMs: computeLockAgeMs(input.acquiredAt, nowMs),
+  };
 }
 
 export interface InstanceLockHandle {

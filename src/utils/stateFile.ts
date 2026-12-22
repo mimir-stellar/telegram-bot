@@ -14,7 +14,7 @@ export interface StateWriteOps {
 export async function writeStateFileAtomic(
   filePath: string,
   contents: string,
-  options: { tmpPath?: string; fs?: StateWriteOps } = {},
+  options: { tmpPath?: string; fs?: StateWriteOps; afterWrite?: () => unknown } = {},
 ): Promise<void> {
   const write = options.fs?.writeFile ?? writeFile;
   const renameFile = options.fs?.rename ?? rename;
@@ -22,6 +22,7 @@ export async function writeStateFileAtomic(
   const tmpPath = options.tmpPath ?? `${filePath}.tmp`;
   try {
     await write(tmpPath, contents, "utf8");
+    await options.afterWrite?.();
     await renameFile(tmpPath, filePath);
   } catch (err) {
     await remove(tmpPath).catch(() => undefined);

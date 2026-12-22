@@ -15,16 +15,18 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "check:root-files": "node scripts/check-root-files.mjs",
+    "check:config-refs": "node scripts/check-config-references.mjs",
     "lockfile:check": "node scripts/check-lockfile.mjs",
     "lockfile:reproduce": "node scripts/check-lockfile.mjs --reproduce",
+    "scripts:check": "node scripts/check-script-entries.mjs",
     "test": "npm run build && node --test --test-timeout=120000 tests/*.test.mjs dist/notifications/format.test.js && node --import tsx --test --test-timeout=120000 test/*.test.ts test/notifications/*.test.ts",
     "test:mock": "npm run build && node --test --test-timeout=120000 tests/mock-*.test.mjs",
     "test:fast": "node --import ./scripts/tsx-dist-loader.mjs --test --test-timeout=120000 tests/*.test.mjs",
     "scan": "tsx src/stellar/events.ts",
     "scan:secrets": "node scripts/scan-secrets.mjs",
+    "privacy:review": "tsx src/cli/privacy-review.ts",
     "scan:mock": "tsx src/stellar/events.ts --mock",
     "mock:rpc": "tsx src/stellar/mock-rpc.ts",
-    "mock:telegram": "tsx src/dev/fake-telegram.ts",
     "mock:poll": "tsx src/mock-run.ts",
     "mock:stack": "docker compose -f docker-compose.mock.yml up --build",
     "mock:stack:down": "docker compose -f docker-compose.mock.yml down -v",
@@ -36,7 +38,6 @@
     "cursor": "node dist/cursor-cli.js",
     "replay": "tsx src/replay-cli.ts",
     "replay:mock": "tsx src/replay-cli.ts --mock",
-    "decode": "tsx src/decode-cli.ts",
     "doctor": "tsx src/doctor-cli.ts",
     "support-bundle": "tsx src/support-bundle.ts",
     "rpc-compare": "tsx src/rpc-compare-cli.ts",
@@ -60,14 +61,14 @@
     "branches": 80
   },
   "dependencies": {
-    "@stellar/stellar-sdk": "^17.4.0",
+    "@stellar/stellar-sdk": "^17.5.0",
     "dotenv": "^18.0.10",
-    "grammy": "^1.46.0"
+    "grammy": "^1.48.0"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.12",
     "c8": "^12.0.0",
-    "tsx": "^4.23.15",
-    "typescript": "^7.0.2"
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2"
   }
 }

@@ -15,6 +15,7 @@ The `.env.example` file contains the base configuration. The bot uses strict env
 - `BOT_TOKEN`: The API token for the Telegram bot. Required.
 - `TELEGRAM_CHAT_ID`: The chat identifier where notifications are posted. Required. Accepts either an integer decimal string (positive or negative, arbitrarily large, e.g. `-1001234567890123456`), or a channel handle such as `@channelusername`. Fractional values (`-100.5`) and exponent notation (`-1e12`) are rejected at startup; identifiers are kept as strings and never converted through JavaScript numbers.
 - `TELEGRAM_CHAT_ID`: The numeric ID or `@channelusername` where notifications are posted. Required.
+- `TELEGRAM_WEBHOOK_URL`: Optional public webhook URL. Must use `https://` because Telegram's `setWebhook` refuses plain `http://`; an `http://` value, or one that is not a valid URL, fails startup with a collected configuration problem. Leave it unset to keep long-polling mode, which is unaffected.
 - `TELEGRAM_DEFAULT_TOPIC_ID`: Optional positive integer forum topic (`message_thread_id`) used when a notification has no matching category override.
 - `TELEGRAM_CATEGORY_TOPICS`: Optional per-category forum topic overrides (`category:topicId` comma-separated pairs or JSON `{ "category": topicId }`). Category overrides are resolved before `TELEGRAM_DEFAULT_TOPIC_ID`. Setting a category to `off`, `none`, `disabled`, `0`, or `null` explicitly disables topic routing for that category (omitting `message_thread_id` instead of falling back to `TELEGRAM_DEFAULT_TOPIC_ID`). Categories disabled by `NOTIFY_CATEGORIES` are still suppressed before delivery.
 - `MIMIR_LOCALE`: Language for bot replies and notifications. Supported: `en` (default) and `es`; region tags such as `es-MX` resolve to the base language. Any other value fails fast at startup. See [Translator Guide](translating.md).
@@ -30,7 +31,8 @@ The `.env.example` file contains the base configuration. The bot uses strict env
 - `STELLAR_RPC_URL`: The Soroban RPC endpoint used to poll for events. (e.g., `https://soroban-testnet.stellar.org`).
 - `STELLAR_RPC_EGRESS_ALLOWLIST`: Optional comma-separated list of allowed RPC egress hosts, wildcards, or origins (e.g., `soroban-testnet.stellar.org,*.stellar.org`). When set, both initial RPC URLs and HTTP redirect destinations are validated against the allowlist, while credential-free loopback URLs (`127.0.0.1`, `localhost`, `::1`) remain permitted in `MIMIR_PROFILE=mock`.
 - `STELLAR_HORIZON_URL`: Used for generating transaction links.
-- `STELLAR_EXPLORER_BASE_URL`: Explorer origin for transaction links (default `https://stellar.expert/explorer`). Only `https:` origins become clickable links in notifications; see [notification-links.md](notification-links.md).
+- `STELLAR_EXPLORER_BASE_URL`: Explorer origin for transaction links (default `https://stellar.expert/explorer`). Must be an `https:` URL the notification link policy can render (no userinfo, control characters, or oversized values); a non-loopback `http:` URL fails fast at startup. The `mock` profile also accepts loopback `http:` URLs. See [notification-links.md](notification-links.md).
+- `MIMIR_APP_URL`: Optional Mimir web-app origin for the "Open in Mimir" notification button. Validated with the same rules as `STELLAR_EXPLORER_BASE_URL`; unset disables the button.
 - `STELLAR_RPC_URL`: The Soroban RPC endpoint used to poll for events. (e.g., `https://soroban-testnet.stellar.org`). Must be a valid `http(s)` URL without embedded credentials (`user:pass@host`); invalid URLs fail fast before startup and report only the affected configuration key.
 - `STELLAR_HORIZON_URL`: Used for generating transaction links. Must be a valid `http(s)` URL without embedded credentials.
 - `STELLAR_NETWORK_PASSPHRASE`: Must match the RPC network's passphrase.
@@ -39,6 +41,7 @@ The `.env.example` file contains the base configuration. The bot uses strict env
 - `POLL_INTERVAL_MS`: How often to query the RPC for new events. Minimum is 5000ms. Testnet ledgers close roughly every 5 seconds.
 - `START_LOOKBACK_LEDGERS`: On a cold start (no cursor file), the number of recent ledgers to check for events. Defaults to 60. Limits unbounded backfilling.
 - `CURSOR_FILE`: Path to a persistent JSON file where the bot stores its last-seen ledger cursor.
+- `FOLLOW_FILE`: Optional path to the persistent JSON follow store. When set, `/follow`, `/unfollow`, `/follows`, and follow-store imports are serialized per path and persisted with asynchronous temp-file-then-rename writes so file I/O does not block the event loop.
 - `ACKNOWLEDGE_CURSOR_REPLAY`: Explicitly allow starting the bot when a rollback to an older cursor backup is detected. Defaults to `false` (halts startup to prevent unintended duplicate notifications).
 - `MAX_NOTIFICATIONS_PER_CYCLE`: Operational safeguard. The maximum number of notifications to dispatch in a single poll cycle. Defaults to 20. Prevents Telegram rate limiting if a massive burst of events occurs on-chain. Additional events are skipped (logged), but the cursor advances.
 

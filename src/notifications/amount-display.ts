@@ -1,4 +1,5 @@
 import { formatUsdc } from '../stellar/decode.js';
+import { escapeMd } from './format.js';
 
 export interface DisplayUsdoptions {
   minDecimals?: number;
@@ -66,12 +67,13 @@ export function displayUsdc(
 }
 
 /**
- * Escape a string for Telegram MarkdownV2: every reserved character
- * (`_*[]()~\`>#+-=|{}.!`) gets a backslash. `-` matters most here, since a
- * negative amount would otherwise be rejected by Telegram's entity parser.
+ * Escape a string for Telegram MarkdownV2 via the canonical `escapeMd` helper,
+ * prefixing every reserved character (`_*[]()~\`>#+-=|{}.!\`) with a backslash.
+ * `-` matters most for amounts, since a negative amount would otherwise be
+ * rejected by Telegram's entity parser.
  */
 export function escapeMarkdownV2(text: string): string {
-  return text.replace(/[_*[\]()~`>#+\-=|{}.!]/g, (match) => `\\${match}`);
+  return escapeMd(text);
 }
 
 /**
@@ -81,7 +83,7 @@ export function displayUsdcMarkdownV2(
   units: bigint | string,
   options: DisplayUsdoptions = {},
 ): string {
-  return escapeMarkdownV2(displayUsdc(units, options));
+  return escapeMd(displayUsdc(units, options));
 }
 
 function normalizeDecimals(

@@ -17,8 +17,8 @@
  */
 
 import { readFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
 
+import { isDirectExecution } from "./cli.js";
 import { loadStellarConfig, type StellarConfig } from "./config.js";
 import {
   eventExplorerUrl,
@@ -250,8 +250,7 @@ export async function runRenderCli(
   return { exitCode: 0, output };
 }
 
-const invokedPath = process.argv[1];
-if (invokedPath && import.meta.url === pathToFileURL(invokedPath).href) {
+if (isDirectExecution(import.meta.url)) {
   runRenderCli()
     .then((result) => {
       if (result.exitCode !== 0) {

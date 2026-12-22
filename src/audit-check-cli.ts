@@ -12,7 +12,7 @@
  */
 
 import { readFile } from "node:fs/promises";
-import { pathToFileURL } from "node:url";
+import { isDirectExecution } from "./cli.js";
 
 import { AUDIT_FORMAT_VERSION, AUDIT_MAX_DETAIL, isAuditKind } from "./audit.js";
 
@@ -208,8 +208,7 @@ export async function runAuditCheckCli(): Promise<void> {
 }
 
 // CLI entrypoint
-const invokedPath = process.argv[1];
-if (invokedPath && import.meta.url === pathToFileURL(invokedPath).href) {
+if (isDirectExecution(import.meta.url)) {
   runAuditCheckCli().catch((err: unknown) => {
     console.error(err instanceof Error ? err.message : err);
     process.exit(1);
