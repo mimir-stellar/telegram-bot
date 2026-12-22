@@ -129,6 +129,13 @@ looks healthy but notifies nobody.
 
 ## Commands
 
+The `/activity` response uses a bold **Activity summary** heading and literal dash
+list markers. Telegram consumes the MarkdownV2 escapes; users see ordinary decimal
+amounts, for example `- Total stake: 3.0000001`. An empty retained window still
+shows every counter and volume as zero. The wire message escapes each list dash
+and decimal point (`\- Total stake: 0\.0000000`) so Telegram accepts both empty
+and populated summaries with `parse_mode: "MarkdownV2"`.
+
 | Command | What it does |
 |---|---|
 | `/start` | What the bot is |
