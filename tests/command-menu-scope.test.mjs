@@ -31,7 +31,7 @@ const PUBLIC_COMMANDS = [
   "unfollow",
   "follows",
 ];
-const OPERATOR_COMMANDS = ["audit", "pause", "resume"];
+const OPERATOR_COMMANDS = ["fees", "audit", "pause", "resume"];
 const ALL_COMMANDS = [
   "start",
   "help",
@@ -41,6 +41,7 @@ const ALL_COMMANDS = [
   "events",
   "activity",
   "claim",
+  "fees",
   "audit",
   "contracts",
   "filters",
