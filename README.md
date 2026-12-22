@@ -170,6 +170,11 @@ and `src/commands/help-detail.ts`, and regenerating `docs/commands.md`; the shar
 registrar applies each module's gates. This changes no cursor files or deployment
 settings.
 
+In private chats, a misspelled slash command can trigger a suggestion from the
+sender's command menu. If no command is close enough, the hint points to `/help`.
+Hidden commands never appear in suggestions, even for the operator. Typing a
+registered command exactly never triggers a hint.
+
 Commands from a user other than `OPERATOR_TELEGRAM_USER_ID` receive no control
 response and cannot mutate poller state — this includes `/audit`, whose report
 is operator-only. Repeated `/pause` or `/resume` commands

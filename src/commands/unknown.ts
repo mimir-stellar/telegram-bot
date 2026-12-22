@@ -4,7 +4,7 @@
  * When a user types a command that the bot does not recognise, rather than
  * silently ignoring it (which is correct in groups — replying to every
  * misfire would be noisy), a private chat gets a short hint that names the
- * closest known command by Levenshtein edit distance.
+ * closest visible command by Levenshtein edit distance.
  *
  * Rate-limiting: at most one hint per chat per HINT_COOLDOWN_MS. Hints in
  * rapid succession (typo-correction loops) are dropped silently so the bot
@@ -55,7 +55,8 @@ export function levenshtein(a: string, b: string): number {
 
 /**
  * Closest command suggestion for `text`, or `null` when the input is too
- * far from every known command to be a useful suggestion.
+ * far from every candidate to be a useful suggestion. The caller supplies
+ * only commands visible to the sender.
  *
  * Rules:
  * - `text` should be the bare command name (no leading `/`, no `@bot` suffix).
@@ -88,7 +89,7 @@ export function closestCommand(
  * The hint text sent to a private chat.
  *
  * @param typed        - The command the user typed (without leading `/`).
- * @param suggestion   - The closest known command (without leading `/`), or
+ * @param suggestion   - The closest visible command (without leading `/`), or
  *                       null when no good match exists.
  * @param locale       - Optional BCP-47 locale tag (e.g. `"es"`). Falls back
  *                       to the English catalogue when unset or unsupported.
