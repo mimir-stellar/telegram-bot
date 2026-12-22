@@ -5,10 +5,32 @@ import path from "node:path";
 import test from "node:test";
 
 import {
+  buildPrivacyReport,
   formatPrivacyReportMarkdown,
+  maskSecret,
+  reviewText,
   runPrivacyReview,
   runPrivacyReviewCli,
 } from "../dist/cli/privacy-review.js";
+
+test("maskSecret scales the visible prefix/suffix with value length", () => {
+  // Boundary: short values stay fully masked.
+  assert.equal(maskSecret("12345678"), "[masked]");
+  // A 13-digit chat id must not reveal eight of its digits.
+  assert.equal(maskSecret("1234567890123"), "1…3");
+  assert.equal(maskSecret("-1001234567890"), "-…0");
+  // Longer values reveal proportionally more, capped at four per side.
+  assert.equal(maskSecret("abcdefghijklmnop"), "ab…op");
+  assert.equal(maskSecret("abcdefghijklmnopqrstuvwx"), "abc…vwx");
+  assert.equal(maskSecret("abcdefghijklmnopqrstuvwxyz0123456789"), "abcd…6789");
+});
+
+test("reviewText excerpt for a chat id does not reveal most digits", () => {
+  const findings = reviewText("notes.txt", "chat=-1001234567890\n");
+  const chatId = findings.find((f) => f.kind === "telegram_chat_id");
+  assert.ok(chatId);
+  assert.equal(chatId.excerpt, "-…0");
+});
 
 test("formatPrivacyReportMarkdown pins escaped table output", () => {
   const report = {
@@ -132,5 +154,33 @@ test("runPrivacyReviewCli emits markdown/json and exits non-zero on findings", a
     assert.match(out, /unreadable/);
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("reviewText scans every line without regex state carryover", () => {
+  const secret = ["123456789:", "AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"].join("");
+  const text = `token=${secret}\nchat=-1001234567890\nBearer abcdefghijklmnop\n`;
+  const findings = reviewText("multi.txt", text);
+  assert.equal(findings.some((f) => f.kind === "telegram_bot_token" && f.line === 1), true);
+  assert.equal(findings.some((f) => f.kind === "telegram_chat_id" && f.line === 2), true);
+  assert.equal(findings.some((f) => f.kind === "bearer_token" && f.line === 3), true);
+  // ordering is by line then column then kind
+  const lines = findings.map((f) => f.line);
+  const sorted = [...lines].sort((a, b) => a - b);
+  assert.deepEqual(lines, sorted);
+});
+
+test("reviewText compiles detectors once per scan", () => {
+  const OrigRegExp = global.RegExp;
+  let count = 0;
+  global.RegExp = function (...args) {
+    count += 1;
+    return new OrigRegExp(...args);
+  };
+  try {
+    reviewText("count.txt", "nothing sensitive here\nstill nothing\n");
+    assert.equal(count, 6);
+  } finally {
+    global.RegExp = OrigRegExp;
   }
 });
