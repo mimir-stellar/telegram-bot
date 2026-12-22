@@ -69,9 +69,9 @@ test("every command in COMMANDS appears in the generated table with expected met
   }
 });
 
-test("operator-only commands are exactly audit, pause, and resume", () => {
+test("operator-only commands are exactly audit, fees, pause, and resume", () => {
   const operatorCommands = COMMANDS.filter(isOperatorOnly).map((c) => c.command);
-  assert.deepEqual(operatorCommands.sort(), ["audit", "pause", "resume"].sort());
+  assert.deepEqual(operatorCommands.sort(), ["audit", "fees", "pause", "resume"].sort());
 });
 
 test("allowlist-gated commands are exactly menu, status, events, activity, claim, closing, contracts, health, preview, categories, and stats", () => {

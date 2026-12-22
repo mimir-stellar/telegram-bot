@@ -29,7 +29,7 @@ Operational reference describing all on-disk state files maintained by the Mimir
 ### 1. Cursor File (`CURSOR_FILE`)
 - **Writer Module**: [`src/poller.ts`](../src/poller.ts) (`saveCursors`, `loadCursors`, `quarantineCorruptCursorFile`)
 - **Default Path**: `./data/cursor.json` (configured via `DEFAULTS.cursorFile` in [`src/config.ts`](../src/config.ts))
-- **Write Pattern**: Atomic write-then-rename (`${cursorFile}.tmp` -> `${cursorFile}`) on every successful scan commit, graceful shutdown flush, or schema migration.
+- **Write Pattern**: Atomic write-then-rename (`${cursorFile}.tmp` -> `${cursorFile}`) on every successful scan commit, graceful shutdown flush, or schema migration. If the write or rename fails, the `.tmp` sibling is removed instead of being left behind. At startup the poller logs a warning naming any leftover temp siblings for the cursor, counters and backup-metadata files; it does not delete them or unrelated files.
 - **Deleted**: Poller logs that no cursor was found and falls back to a cold start lookback `START_LOOKBACK_LEDGERS` (default: 60 ledgers) behind the chain tip.
 - **Corrupt**: If JSON is invalid or fails schema validation (or references an unsupported future schema version), `quarantineCorruptCursorFile` moves the corrupt file aside to `${cursorFile}.corrupt.<timestamp>` and starts cold.
 - **Recovery Generation & Rollback Detection**: Includes a monotonic `recoveryGeneration` counter. On boot, poller compares this generation and target ledger positions against companion backup metadata (`${cursorFile}.backup-meta.json` or `${cursorFile}.bak`). If an older backup has replaced the live cursor without explicit operator acknowledgement (`ACKNOWLEDGE_CURSOR_REPLAY=true` or restore `--ack-replay`), startup is aborted to prevent unintended duplicate notification delivery.
@@ -41,7 +41,7 @@ Operational reference describing all on-disk state files maintained by the Mimir
 ### 2. Cursor Backup Copy & Backup Metadata
 - **Writer Module**: [`src/poller.ts`](../src/poller.ts) (`saveCursors`), [`src/cursor-cli.ts`](../src/cursor-cli.ts) (`backupCursor`)
 - **Default Paths**: `${cursorFile}.bak` and companion metadata `${cursorFile}.backup-meta.json`
-- **Write Pattern**: Direct copy (`copyFile`) to `.bak` and atomic write of `.backup-meta.json` after primary cursor commit.
+- **Write Pattern**: Direct copy (`copyFile`) to `.bak` and atomic write of `.backup-meta.json` (temp sibling removed on failure) after primary cursor commit.
 - **Recovery Role**: Acts as an offline recovery snapshot and records monotonic recovery generation and position watermarks for startup rollback detection.
 
 ### 3. Cursor Quarantine Copy

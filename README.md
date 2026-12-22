@@ -114,6 +114,13 @@ docker run -d \
   mimir-telegram-bot
 ```
 
+`.dockerignore` keeps local state out of the build context: `data/`, `.env` and
+`.env.*` (except `.env.example`), logs, coverage output, and editor/OS files.
+Configuration is supplied at run time with `--env-file .env` (or compose
+environment variables), and state lives in the mounted `data/` volume. The image
+contains `dist/`, the package files and production dependencies needed at
+run time.
+
 The image runs `node dist/index.js` directly (exec-form `CMD`, node as PID 1),
 the same program `npm start` runs, so `docker stop` triggers the graceful
 drain described in [Graceful shutdown](#graceful-shutdown).
@@ -822,9 +829,11 @@ Notifications only link `https:` URLs, so `STELLAR_EXPLORER_BASE_URL` and
 fail fast at startup. The `mock` profile also accepts loopback `http:` URLs.
 See [docs/notification-links.md](docs/notification-links.md).
 endpoint without embedded credentials (`user:pass@host` is rejected before
-startup, reporting only the affected configuration key), and
-`STELLAR_NETWORK_PASSPHRASE` controls network labeling for explorer links. The
-client sends no signing material and creates no wallet. Explorer path components
+startup, reporting only the affected configuration key). Non-loopback RPC
+endpoints must use `https://`; plain `http://` is accepted only for loopback
+hosts or when `ALLOW_INSECURE_RPC=true` is explicitly set for a trusted private
+network. `STELLAR_NETWORK_PASSPHRASE` controls network labeling for explorer
+links. The client sends no signing material and creates no wallet. Explorer path components
 are URL-encoded; custom `STELLAR_EXPLORER_BASE_URL` values are supported without
 changing cursor or decoder compatibility, but must be `https:` URLs the link
 policy can render (loopback `http:` only in the `mock` profile).

@@ -54,6 +54,11 @@ import {
 } from "./stellar/mock-constants.js";
 
 import {
+  assertRpcEndpointUrl,
+  RpcEndpointUrlError,
+  type RpcEndpointUrlOptions,
+} from "./stellar/rpc-url-policy.js";
+import {
   parseNotificationFeatureFlags,
   type NotificationFeatureFlags,
 } from "./notifications/featureFlags.js";
@@ -67,7 +72,6 @@ import {
 import { DEFAULT_SILENT_EVENTS, KNOWN_EVENT_NAMES } from "./notifications/priority.js";
 import { DEFAULT_MAX_RESPONSE_BYTES } from "./stellar/rpc-guard.js";
 import { normalizeCategory } from "./stellar/category.js";
-import { assertRpcEndpointUrl, RpcEndpointUrlError } from "./stellar/rpc-guard.js";
 import { parseSchedule } from "./notifications/schedule.js";
 import { DEFAULT_DIGEST_MAX_PENDING } from "./notifications/digest-checkpoint.js";
 
@@ -200,6 +204,8 @@ export interface StellarConfig {
   rpcEgressAllowlist?: string[];
   /** Permit credential-free loopback RPC URLs (used in mock mode). */
   allowLoopbackRpc?: boolean;
+  /** Explicit opt-in (ALLOW_INSECURE_RPC) for plain-http RPC URLs on a trusted private network. */
+  allowInsecureRpc?: boolean;
   horizonUrl: string;
   networkPassphrase: string;
   /** Optional override for stellar.expert (or compatible) explorer origin. */
@@ -557,6 +563,7 @@ const DEFAULTS = {
   locale: DEFAULT_LOCALE,
   rpcUrl: NETWORK_RPC_URLS.testnet,
   rpcMaxResponseBytes: DEFAULT_MAX_RESPONSE_BYTES,
+  allowInsecureRpc: false,
   horizonUrl: NETWORK_HORIZON_URLS.testnet,
   networkPassphrase: NETWORK_PASSPHRASES.testnet,
   pollIntervalMs: 30_000,
@@ -792,10 +799,10 @@ function collector(profile: Record<string, string>) {
       return trimmed;
     },
 
-    url(name: string, fallback: string): string {
+    url(name: string, fallback: string, options?: RpcEndpointUrlOptions): string {
       const value = get(name) ?? fallback;
       try {
-        assertRpcEndpointUrl(value, name);
+        assertRpcEndpointUrl(value, name, options);
       } catch (err) {
         if (err instanceof RpcEndpointUrlError) {
           problems.push(err.message);
@@ -806,7 +813,7 @@ function collector(profile: Record<string, string>) {
       return value;
     },
 
-    optionalUrl(name: string): string | null {
+    optionalUrl(name: string, options?: RpcEndpointUrlOptions): string | null {
       const value = read(name);
       if (value === undefined) return null;
 
@@ -826,7 +833,7 @@ function collector(profile: Record<string, string>) {
       }
 
       try {
-        assertRpcEndpointUrl(value, name);
+        assertRpcEndpointUrl(value, name, options);
       } catch (err) {
         if (err instanceof RpcEndpointUrlError) {
           problems.push(err.message);
@@ -1254,6 +1261,7 @@ function stellarFrom(c: ReturnType<typeof collector>): StellarConfig {
           .map((s) => s.trim())
           .filter((s) => s.length > 0)
       : undefined;
+  const allowInsecureRpc = c.bool("ALLOW_INSECURE_RPC", DEFAULTS.allowInsecureRpc);
 
   return {
     // Left unset when only a passphrase was given, so labels infer from it.
@@ -1262,7 +1270,10 @@ function stellarFrom(c: ReturnType<typeof collector>): StellarConfig {
     squadContractId: c.contractId("SQUAD_CONTRACT_ID"),
     marketContractVersion: c.contractVersion("MARKET_CONTRACT_VERSION", "v1"),
     squadContractVersion: c.contractVersion("SQUAD_CONTRACT_VERSION", "v1"),
-    rpcUrl: c.url("STELLAR_RPC_URL", namedDefaults.rpcUrl),
+    rpcUrl: c.url("STELLAR_RPC_URL", namedDefaults.rpcUrl, {
+      allowInsecureHttp: allowInsecureRpc,
+    }),
+    allowInsecureRpc,
     rpcMaxResponseBytes: c.int(
       "STELLAR_RPC_MAX_RESPONSE_BYTES",
       DEFAULTS.rpcMaxResponseBytes,
@@ -1270,7 +1281,9 @@ function stellarFrom(c: ReturnType<typeof collector>): StellarConfig {
     ),
     ...(rpcEgressAllowlist !== undefined ? { rpcEgressAllowlist } : {}),
     ...(activeProfileName() === MOCK_PROFILE_NAME ? { allowLoopbackRpc: true } : {}),
-    horizonUrl: c.url("STELLAR_HORIZON_URL", namedDefaults.horizonUrl),
+    horizonUrl: c.url("STELLAR_HORIZON_URL", namedDefaults.horizonUrl, {
+      requireHttps: false,
+    }),
     networkPassphrase: c.get("STELLAR_NETWORK_PASSPHRASE") ?? namedDefaults.passphrase,
     explorerBaseUrl: c.linkBaseUrl(
       "STELLAR_EXPLORER_BASE_URL",
@@ -1454,7 +1467,7 @@ export function loadConfig(): BotConfig {
     // A window of 1ms is legal but pointless; 1s is the smallest useful unit.
     logSampleWindowMs: c.int("LOG_SAMPLE_WINDOW_MS", DEFAULTS.logSampleWindowMs, 1_000),
     logBufferLines: c.int("LOG_BUFFER_LINES", DEFAULTS.logBufferLines, 0),
-    telegramWebhookUrl: c.optionalUrl("TELEGRAM_WEBHOOK_URL"),
+    telegramWebhookUrl: c.optionalUrl("TELEGRAM_WEBHOOK_URL", { requireHttps: false }),
     telegramApiRoot: c.loopbackApiRoot("TELEGRAM_API_ROOT"),
     mimirAppUrl: c.optionalLinkBaseUrl("MIMIR_APP_URL"),
     healthAuthToken: c.optionalSecret("HEALTH_AUTH_TOKEN"),
@@ -1719,6 +1732,7 @@ export const CONFIG_KEYS: readonly ConfigKeySpec[] = [
   { key: "STELLAR_NETWORK", secret: false, hasBuiltInDefault: true },
   { key: "STELLAR_RPC_URL", secret: false, hasBuiltInDefault: true },
   { key: "STELLAR_RPC_MAX_RESPONSE_BYTES", secret: false, hasBuiltInDefault: true },
+  { key: "ALLOW_INSECURE_RPC", secret: false, hasBuiltInDefault: true },
   { key: "STELLAR_RPC_EGRESS_ALLOWLIST", secret: false },
   { key: "STELLAR_HORIZON_URL", secret: false, hasBuiltInDefault: true },
   { key: "STELLAR_NETWORK_PASSPHRASE", secret: false, hasBuiltInDefault: true },

@@ -29,6 +29,7 @@ const PUBLIC_LINES = [
 ];
 const ALL_LINES = [
   ...PUBLIC_LINES.slice(0, 9),
+  "/fees — Operator only: summarize fee events from retained window",
   "/audit — Operator only: audit report \\(redacted, bounded\\)",
   ...PUBLIC_LINES.slice(9, 15),
   "/pause — Operator only: pause new scans",
@@ -90,7 +91,7 @@ test("a new registration reflects operator configuration after restart", async (
   assert.equal(first.menus[0].some(({ command }) => command === "audit"), false);
   assert.equal(first.menus[1].some(({ command }) => command === "audit"), true);
   assert.equal(restarted.menus.length, 1);
-  assert.equal(restarted.menus[0].some(({ command }) => ["audit", "pause", "resume"].includes(command)), false);
+  assert.equal(restarted.menus[0].some(({ command }) => ["audit", "fees", "pause", "resume"].includes(command)), false);
 });
 
 test("Telegram help failures propagate once without accessing poller state", async () => {

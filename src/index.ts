@@ -24,6 +24,12 @@ import { EXIT_RPC_PERSISTENT } from "./exitCodes.js";
 import { formatFeatureFlags } from "./notifications/featureFlags.js";
 import { auditEntry, createAuditLog } from "./audit.js";
 import { InstanceLockError } from "./instanceLock.js";
+import {
+  EXIT_BAD_TOKEN,
+  EXIT_ERROR,
+  isTelegramAuthenticationError,
+  telegramStartExitCode,
+} from "./exitCodes.js";
 import { attachConsole, createLogCapture, Logger, secretsFor } from "./logger.js";
 import { createBot, createNotifier, registerCommands, type SendExtra } from "./bot.js";
 import { validateCommandCatalogue } from "./commands/index.js";
@@ -358,13 +364,14 @@ async function main(): Promise<void> {
           }),
       })
       .catch((err: unknown) => {
+        const exitCode = telegramStartExitCode(err);
         Logger.fatal(
           "boot",
           `[fatal] telegram long-polling failed — check BOT_TOKEN: ` +
             safeErrorMessage(err, [config.botToken]),
-          { action: "telegram_start_failed" },
+          { action: "telegram_start_failed", exitCode },
         );
-        void poller.stop().finally(() => process.exit(1));
+        void poller.stop().finally(() => process.exit(exitCode));
       });
   }
 
@@ -511,10 +518,18 @@ main().catch((err: unknown) => {
       action: "config_error",
       problems: err instanceof ConfigError ? err.problems : undefined,
     });
-    process.exit(1);
+    process.exit(EXIT_ERROR);
+  }
+  if (isTelegramAuthenticationError(err)) {
+    Logger.fatal(
+      "boot",
+      `[fatal] telegram startup failed — check BOT_TOKEN: ${safeErrorMessage(err)}`,
+      { action: "telegram_start_failed", exitCode: EXIT_BAD_TOKEN },
+    );
+    process.exit(EXIT_BAD_TOKEN);
   }
   Logger.error("boot", `[boot] startup failed: ${safeErrorMessage(err)}`, {
     action: "startup_failed",
   });
-  process.exit(1);
+  process.exit(EXIT_ERROR);
 });

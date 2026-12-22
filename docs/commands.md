@@ -13,6 +13,7 @@
 | `/activity` | Activity summary for retained events | No | Yes |
 | `/claim` | Recent events for a claim | No | Yes |
 | `/closing` | Squad markets closing soon | No | Yes |
+| `/fees` | Operator only: summarize fee events from retained window | Yes | No |
 | `/audit` | Operator only: audit report (redacted, bounded) | Yes | No |
 | `/contracts` | Contract ids and explorer links | No | Yes |
 | `/filters` | Active notification filters and routing | No | No |

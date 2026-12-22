@@ -28,13 +28,12 @@ The `.env.example` file contains the base configuration. The bot uses strict env
 - `SQUAD_CONTRACT_ID`: The Mimir squad Soroban contract address. Required. Must be a valid `C...` strkey.
 
 ### Network Settings
-- `STELLAR_RPC_URL`: The Soroban RPC endpoint used to poll for events. (e.g., `https://soroban-testnet.stellar.org`).
+- `STELLAR_RPC_URL`: The Soroban RPC endpoint used to poll for events. (e.g., `https://soroban-testnet.stellar.org`). Must be a valid `https` URL for non-loopback hosts, or `http` only for loopback hosts (`localhost`, `127.0.0.1`, `::1`), without embedded credentials (`user:pass@host`); invalid URLs fail fast before startup and report only the affected configuration key.
+- `ALLOW_INSECURE_RPC`: Optional boolean (default `false`). Set to `true` only when polling a trusted private network over plain `http://` (for example a container-local mock service such as `http://mock-rpc:8000`). It permits plain-http non-loopback Stellar RPC URLs; public endpoints should always use `https`.
 - `STELLAR_RPC_EGRESS_ALLOWLIST`: Optional comma-separated list of allowed RPC egress hosts, wildcards, or origins (e.g., `soroban-testnet.stellar.org,*.stellar.org`). When set, both initial RPC URLs and HTTP redirect destinations are validated against the allowlist, while credential-free loopback URLs (`127.0.0.1`, `localhost`, `::1`) remain permitted in `MIMIR_PROFILE=mock`.
-- `STELLAR_HORIZON_URL`: Used for generating transaction links.
+- `STELLAR_HORIZON_URL`: Used for generating transaction links. Must be a valid `http(s)` URL without embedded credentials.
 - `STELLAR_EXPLORER_BASE_URL`: Explorer origin for transaction links (default `https://stellar.expert/explorer`). Must be an `https:` URL the notification link policy can render (no userinfo, control characters, or oversized values); a non-loopback `http:` URL fails fast at startup. The `mock` profile also accepts loopback `http:` URLs. See [notification-links.md](notification-links.md).
 - `MIMIR_APP_URL`: Optional Mimir web-app origin for the "Open in Mimir" notification button. Validated with the same rules as `STELLAR_EXPLORER_BASE_URL`; unset disables the button.
-- `STELLAR_RPC_URL`: The Soroban RPC endpoint used to poll for events. (e.g., `https://soroban-testnet.stellar.org`). Must be a valid `http(s)` URL without embedded credentials (`user:pass@host`); invalid URLs fail fast before startup and report only the affected configuration key.
-- `STELLAR_HORIZON_URL`: Used for generating transaction links. Must be a valid `http(s)` URL without embedded credentials.
 - `STELLAR_NETWORK_PASSPHRASE`: Must match the RPC network's passphrase.
 
 ### Poller Tuning & Safeguards
@@ -116,6 +115,12 @@ Shareable event archives (JSONL captures produced by the archive helpers) can be
 - The feed is read-only, makes no exactly-once delivery claim, and never signs or submits chain transactions. See [HTTP endpoints](http-endpoints.md).
 
 ## Operational Behavior
+
+### Startup Exit Codes
+- `0` (`EXIT_OK`): clean shutdown after SIGTERM/SIGINT.
+- `1` (`EXIT_ERROR`): fatal startup error other than Telegram authentication — bad configuration (`ConfigError`), instance lock held, RPC unreachable at boot, or an unexpected startup failure. Supervisors should alert before retrying.
+- `2` (`EXIT_BAD_TOKEN`): Telegram rejected `BOT_TOKEN` at startup (HTTP 401 `Unauthorized`) during long-polling, `setWebhook`, or another Telegram startup call. Restarting will not help; replace the token.
+- `3` (`EXIT_RPC_PERSISTENT`): persistent RPC failure threshold reached during polling; safe to restart automatically.
 
 ### RPC Failures and Rate Limits
 - **Behavior**: If the Stellar RPC is unreachable, returns HTTP 5xx, or rate-limits the bot (HTTP 429), the polling cycle catches the error, logs a warning, and skips the cycle. The next cycle attempts the poll again from the same cursor.
