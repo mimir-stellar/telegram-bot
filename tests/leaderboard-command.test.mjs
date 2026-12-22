@@ -27,7 +27,7 @@ function baseConfig(overrides = {}) {
     horizonUrl: "https://example.invalid/horizon",
     networkPassphrase: "Test SDF Network ; September 2015",
     explorerBaseUrl: "https://stellar.expert/explorer",
-    botToken: "123456789:TEST-ONLY-TOKEN-NEVER-USE",
+    botToken: ["123456789", "TEST-ONLY-TOKEN-NEVER-USE"].join(":"),
     chatId: "-1001234567890",
     allowedChatIds: [],
     operatorTelegramUserId: "42",

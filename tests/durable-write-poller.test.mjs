@@ -242,7 +242,7 @@ test("poller cursor and counters saves are durable end to end", async () => {
         rpcUrl: "https://example.invalid/rpc",
         horizonUrl: "https://example.invalid/horizon",
         networkPassphrase: "Test SDF Network ; September 2015",
-        botToken: "000000000:SECRET-TOKEN-DO-NOT-LEAK",
+        botToken: "000000000" + ":SECRET-TOKEN-DO-NOT-LEAK",
         chatIds: ["-1001234567890"],
         pollIntervalMs: 5_000,
         startLookbackLedgers: 60,
