@@ -163,16 +163,22 @@ test("restart recovers a valid cursor at every durable state-write checkpoint", 
       })}\n`;
       await mkdir(path.dirname(cursorFile), { recursive: true });
       await writeFile(cursorFile, oldCursor, "utf8");
+      let reachedStop = false;
       const first = createPoller({
         config: baseConfig(cursorFile),
         server: fakeServer(),
         send: async () => undefined,
         onStateWriteCheckpoint: (checkpoint) => {
-          if (checkpoint === stopAt) throw new Error(`simulated process death at ${checkpoint}`);
+          if (checkpoint === stopAt) {
+            reachedStop = true;
+            throw new Error(`simulated process death at ${checkpoint}`);
+          }
         },
       });
       await first.start();
-      await waitFor(() => first.status().targets.some((target) => target.cursor?.startsWith("9000-")));
+      // The in-memory cursor advances before the write reaches the checkpoint,
+      // so wait for the simulated crash itself before inspecting the file.
+      await waitFor(() => reachedStop);
 
       const raw = await readFile(cursorFile, "utf8");
       const parsed = JSON.parse(raw);
