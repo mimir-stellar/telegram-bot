@@ -225,3 +225,92 @@ test("zero totals payload renders safely without division errors", () => {
   assert.ok(plain);
   assert.deepEqual(extractNumbers(md), extractNumbers(plain));
 });
+
+// ── Unattributed remainder (totalPaid > owed + fees + dust) ──────────────────
+
+test("unattributed remainder: adds explicit remainder line when totalPaid exceeds parts", () => {
+  const payload = {
+    claimId: 13,
+    totalPaid: 100n * USDC_SCALE,
+    totalFees: 10n * USDC_SCALE,
+    owedToChallengers: 60n * USDC_SCALE,
+    dust: 5n * USDC_SCALE,
+  };
+
+  const lines = settlementLines(payload);
+  assert.equal(lines.length, 4);
+  assert.equal(lines[0], "Owed to challengers: 60.0000000 USDC (60.00%)");
+  assert.equal(lines[1], "Total fees: 10.0000000 USDC (10.00%)");
+  assert.equal(lines[2], "Dust: 5.0000000 USDC (5.00%)");
+  assert.equal(lines[3], "Unattributed remainder: 25.0000000 USDC (25.00%)");
+
+  const breakdown = settlementBreakdown(payload);
+  assert.equal(breakdown.length, 4);
+  assert.equal(breakdown[3].label, "Unattributed remainder");
+  assert.equal(breakdown[3].amount, 25n * USDC_SCALE);
+  assert.equal(breakdown[3].percent, "25.00%");
+
+  // Displayed percentages account for the full gross (60 + 10 + 5 + 25 = 100%)
+  const totalPct = breakdown.reduce((acc, item) => acc + parseFloat(item.percent), 0);
+  assert.equal(totalPct, 100);
+});
+
+test("unattributed remainder: Plain and MarkdownV2 renderers include remainder and match numbers", () => {
+  const payload = {
+    claimId: 13,
+    totalPaid: 100n * USDC_SCALE,
+    totalFees: 10n * USDC_SCALE,
+    owedToChallengers: 60n * USDC_SCALE,
+    dust: 5n * USDC_SCALE,
+  };
+  const event = makeMarketSettledEvent(payload);
+
+  const md = formatEvent(TEST_CONFIG, event);
+  const plain = formatPlainTextEvent(TEST_CONFIG, event);
+
+  assert.ok(md);
+  assert.ok(plain);
+
+  assert.ok(plain.includes("Unattributed remainder: 25.0000000 USDC (25.00%)"));
+  assert.ok(md.includes("Unattributed remainder: 25\\.0000000 USDC \\(25\\.00%\\)"));
+  assert.deepEqual(extractNumbers(md), extractNumbers(plain));
+});
+
+test("unattributed remainder boundary: totalPaid positive with all parts zero shows 100% remainder", () => {
+  const payload = {
+    claimId: 14,
+    totalPaid: 42n * USDC_SCALE,
+    totalFees: 0n,
+    owedToChallengers: 0n,
+    dust: 0n,
+  };
+
+  const lines = settlementLines(payload);
+  assert.equal(lines.length, 4);
+  assert.equal(lines[0], "Owed to challengers: 0.0000000 USDC (0.00%)");
+  assert.equal(lines[1], "Total fees: 0.0000000 USDC (0.00%)");
+  assert.equal(lines[2], "Dust: 0.0000000 USDC (0.00%)");
+  assert.equal(lines[3], "Unattributed remainder: 42.0000000 USDC (100.00%)");
+});
+
+test("unattributed remainder boundary: no remainder line when totalPaid equals or is less than parts", () => {
+  const equalPayload = {
+    claimId: 15,
+    totalPaid: 75n * USDC_SCALE,
+    totalFees: 10n * USDC_SCALE,
+    owedToChallengers: 60n * USDC_SCALE,
+    dust: 5n * USDC_SCALE,
+  };
+  assert.equal(settlementLines(equalPayload).length, 3);
+  assert.ok(!settlementLines(equalPayload).some((l) => l.includes("remainder")));
+
+  const smallerPayload = {
+    claimId: 16,
+    totalPaid: 50n * USDC_SCALE,
+    totalFees: 10n * USDC_SCALE,
+    owedToChallengers: 60n * USDC_SCALE,
+    dust: 5n * USDC_SCALE,
+  };
+  assert.equal(settlementLines(smallerPayload).length, 3);
+  assert.ok(!settlementLines(smallerPayload).some((l) => l.includes("remainder")));
+});

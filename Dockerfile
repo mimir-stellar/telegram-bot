@@ -16,6 +16,23 @@ COPY . .
 # Build the application
 RUN npm run build
 
+# Development image for the credential-free mock compose stack.
+# Extends the builder stage so devDependencies (including tsx) and the
+# TypeScript source tree remain available; the production runner stage
+# below omits them on purpose.
+FROM builder AS dev
+
+ENV NODE_ENV=development
+
+# Create the same non-root user/group as the runner stage so the shared
+# mock-data named volume is writable under the same UID/GID.
+RUN addgroup -g 1001 nodejs && \
+    adduser -S -u 1001 -G nodejs nodejs && \
+    mkdir -p /app/data && \
+    chown -R nodejs:nodejs /app
+
+USER nodejs
+
 # Production image
 FROM node:20-alpine AS runner
 
@@ -46,5 +63,8 @@ USER nodejs
 # Set environment variables for production
 ENV NODE_ENV=production
 
-# Start the application
-CMD ["npm", "start"]
+# Start the notifier with node directly, in exec form, so node is PID 1 and
+# SIGTERM/SIGINT from `docker stop` or an orchestrator reach the graceful-drain
+# handlers in dist/index.js. `npm start` would sit at PID 1 instead and does not
+# reliably forward the signal. See "Graceful shutdown" in README.md.
+CMD ["node", "dist/index.js"]

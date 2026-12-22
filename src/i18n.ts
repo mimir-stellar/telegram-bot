@@ -153,6 +153,8 @@ export const COMMAND_NAMES = [
   "menu",
   "status",
   "events",
+  "activity",
+  "claim",
   "audit",
   "contracts",
   "filters",
@@ -178,6 +180,8 @@ export const COMMAND_DESCRIPTIONS: Readonly<Record<CommandName, string>> = {
   menu: "Show navigation menu",
   status: "Last-seen ledger and watched contracts",
   events: "Recent observed contract events",
+  activity: "Activity summary for retained events",
+  claim: "Recent events for a claim",
   audit: "Operator only: audit report (redacted, bounded)",
   contracts: "Contract ids and explorer links",
   filters: "Active notification filters and routing",
@@ -564,7 +568,7 @@ export const NOTIFICATION_MD: NotificationMarkdownTemplates = {
     `⚠️ *Event Notification Fallback* \\(${source}\\)\nContract: \`${contract}\` · Ledger: ${ledger}${txPart}\nReason: _${reason}_`,
 
   // ── Preview mode prefix ──────────────────────────────────────────────────
-  previewModePrefix: "🧪 *[PREVIEW MODE]*",
+  previewModePrefix: "🧪 *\\[PREVIEW MODE\\]*",
 
   // ── Channel preview headers ──────────────────────────────────────────────
   channelPreviewMarket: "🧪 *Channel Preview — mimir\\-market*",
@@ -745,6 +749,8 @@ const ES_COMMAND_DESCRIPTIONS: Readonly<Record<CommandName, string>> = {
   menu: "Mostrar el menú de navegación",
   status: "Último ledger visto y contratos vigilados",
   events: "Eventos recientes observados de contratos",
+  activity: "Resumen de actividad de los eventos retenidos",
+  claim: "Eventos recientes de una reclamación",
   audit: "Solo operadores: informe de auditoría (redactado, acotado)",
   contracts: "Ids de contratos y enlaces al explorador",
   filters: "Filtros activos de notificaciones y enrutamiento",

@@ -1,22 +1,27 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
+import { USDC_UNIT as DECODER_USDC_UNIT } from "../dist/stellar/decode.js";
 import {
   DEFAULT_HUGE_THRESHOLD,
   DEFAULT_LARGE_THRESHOLD,
   DEFAULT_MARKERS,
   DEFAULT_THRESHOLDS,
+  InvalidHighlightThresholdsError,
   InvalidMarkerError,
   MDV2_RESERVED,
   USDC_UNIT,
   highlightLevel,
   highlightMarker,
   prefixFirstLine,
+  validateHighlightThresholds,
   validateMarker,
 } from "../dist/notifications/highlights.js";
 
 import {
   formatEvent,
+  formatFallbackEvent,
   formatPlainTextEvent,
 } from "../dist/notifications/format.js";
 
@@ -222,6 +227,120 @@ test("highlightLevel: falls back to defaults for partial thresholds", () => {
     highlightLevel(makeMarketEvent("claim_challenged", { stake: DEFAULT_HUGE_THRESHOLD }), thresholdsOnlyLarge),
     "huge",
   );
+});
+
+// ── highlightLevel: threshold ordering ───────────────────────────────────────
+
+function isOutOfOrder(err) {
+  return (
+    err instanceof InvalidHighlightThresholdsError &&
+    err.name === "InvalidHighlightThresholdsError" &&
+    err.message.includes("out of order")
+  );
+}
+
+test("highlightLevel: rejects thresholds where huge is below large", () => {
+  const reversed = { large: 1000n * USDC_UNIT, huge: 100n * USDC_UNIT };
+
+  assert.throws(() => validateHighlightThresholds(reversed), isOutOfOrder);
+  for (const stake of [50n, 500n, 5000n]) {
+    assert.throws(
+      () => highlightLevel(makeMarketEvent("claim_challenged", { stake: stake * USDC_UNIT }), reversed),
+      isOutOfOrder,
+    );
+  }
+  assert.throws(
+    () => highlightLevel(makeSquadEvent("deposited", { amount: 500n * USDC_UNIT }), reversed),
+    isOutOfOrder,
+  );
+});
+
+test("highlightLevel: rejects a partial override that falls below the default large", () => {
+  const onlyHuge = { huge: 50n * USDC_UNIT };
+  assert.throws(() => validateHighlightThresholds(onlyHuge), isOutOfOrder);
+  assert.throws(
+    () => highlightLevel(makeMarketEvent("claim_challenged", { stake: 75n * USDC_UNIT }), onlyHuge),
+    isOutOfOrder,
+  );
+
+  const onlyLarge = { large: 2000n * USDC_UNIT };
+  assert.throws(() => validateHighlightThresholds(onlyLarge), isOutOfOrder);
+});
+
+test("highlightLevel: equal thresholds are valid and huge wins", () => {
+  const equal = { large: 500n * USDC_UNIT, huge: 500n * USDC_UNIT };
+  assert.doesNotThrow(() => validateHighlightThresholds(equal));
+  assert.equal(
+    highlightLevel(makeMarketEvent("claim_challenged", { stake: 500n * USDC_UNIT }), equal),
+    "huge",
+  );
+  assert.equal(
+    highlightLevel(makeMarketEvent("claim_challenged", { stake: 500n * USDC_UNIT - 1n }), equal),
+    "none",
+  );
+
+  const adjacent = { large: 500n * USDC_UNIT, huge: 500n * USDC_UNIT + 1n };
+  assert.equal(
+    highlightLevel(makeMarketEvent("claim_challenged", { stake: 500n * USDC_UNIT }), adjacent),
+    "large",
+  );
+  assert.equal(
+    highlightLevel(makeMarketEvent("claim_challenged", { stake: 500n * USDC_UNIT + 1n }), adjacent),
+    "huge",
+  );
+});
+
+test("highlightLevel: a zero or negative threshold disables that level without an ordering error", () => {
+  const hugeOff = { large: 100n * USDC_UNIT, huge: 0n };
+  assert.doesNotThrow(() => validateHighlightThresholds(hugeOff));
+  assert.equal(
+    highlightLevel(makeMarketEvent("claim_challenged", { stake: 5000n * USDC_UNIT }), hugeOff),
+    "large",
+  );
+
+  const largeOff = { large: 0n, huge: 50n * USDC_UNIT };
+  assert.doesNotThrow(() => validateHighlightThresholds(largeOff));
+  assert.equal(
+    highlightLevel(makeMarketEvent("claim_challenged", { stake: 49n * USDC_UNIT }), largeOff),
+    "none",
+  );
+  assert.equal(
+    highlightLevel(makeMarketEvent("claim_challenged", { stake: 50n * USDC_UNIT }), largeOff),
+    "huge",
+  );
+
+  const negativeHuge = { large: 100n * USDC_UNIT, huge: -1n };
+  assert.doesNotThrow(() => validateHighlightThresholds(negativeHuge));
+  assert.equal(
+    highlightLevel(makeMarketEvent("claim_challenged", { stake: 5000n * USDC_UNIT }), negativeHuge),
+    "large",
+  );
+
+  assert.doesNotThrow(() => validateHighlightThresholds({ large: 0n, huge: 0n }));
+});
+
+test("highlightLevel: out-of-order thresholds do not affect events without a positive amount", () => {
+  const reversed = { large: 1000n * USDC_UNIT, huge: 100n * USDC_UNIT };
+  const cases = [
+    makeMarketEvent("claim_created", { claimId: 7 }),
+    makeSquadEvent("withdrawn", { amount: 500n * USDC_UNIT }),
+    makeMarketEvent("claim_challenged", { stake: 0n }),
+    makeMarketEvent("claim_challenged", { stake: -500n * USDC_UNIT }),
+    makeSquadEvent("deposited", { amount: 0n }),
+    makeSquadEvent("deposited", { amount: -1n }),
+    null,
+  ];
+  for (const event of cases) {
+    assert.equal(highlightLevel(event, reversed), "none");
+  }
+});
+
+test("validateHighlightThresholds: accepts defaults and leaves them unchanged", () => {
+  assert.doesNotThrow(() => validateHighlightThresholds());
+  assert.doesNotThrow(() => validateHighlightThresholds({}));
+  assert.doesNotThrow(() => validateHighlightThresholds(DEFAULT_THRESHOLDS));
+  assert.strictEqual(DEFAULT_THRESHOLDS.large, 100n * USDC_UNIT);
+  assert.strictEqual(DEFAULT_THRESHOLDS.huge, 1_000n * USDC_UNIT);
 });
 
 // ── highlightLevel: other event types ────────────────────────────────────────
@@ -453,4 +572,64 @@ test("formatPlainTextEvent: prefixes first line with marker when thresholds are 
   assert.ok(smallOutput.startsWith("Claim #7 challenged"));
   assert.equal(smallOutput.includes(DEFAULT_MARKERS.large), false);
   assert.equal(smallOutput.includes(DEFAULT_MARKERS.huge), false);
+});
+
+test("formatters render the fallback message when thresholds are out of order", () => {
+  const reversed = { large: 1000n * USDC_UNIT, huge: 100n * USDC_UNIT };
+  const event = makeMarketEvent("claim_challenged", {
+    claimId: 7,
+    stake: 500n * USDC_UNIT,
+    challenger: "GDZCB3D6JXIJCALSXQELCS6YUEWJWG5DFXQK5PJ5I7MWI6KVMQJBC5DLPKZI",
+  });
+  let thresholdError;
+  try {
+    validateHighlightThresholds(reversed);
+  } catch (err) {
+    thresholdError = err;
+  }
+  assert.ok(thresholdError instanceof InvalidHighlightThresholdsError);
+
+  const expectedFallback = formatFallbackEvent(TEST_CONFIG, event, thresholdError.message);
+  assert.match(expectedFallback, /out of order/);
+  assert.equal(formatEvent(TEST_CONFIG, event, reversed), expectedFallback);
+  assert.equal(formatEvent({ ...TEST_CONFIG, highlightThresholds: reversed }, event), expectedFallback);
+
+  const plain = formatPlainTextEvent(TEST_CONFIG, event, reversed);
+  assert.equal(plain, "Mimir event (market) — ledger 1000 (1000-1)");
+});
+
+// ── Shared USDC_UNIT constant & backward compatibility ───────────────────────
+
+test("highlights re-exports decoder USDC_UNIT without redefining it", () => {
+  assert.strictEqual(USDC_UNIT, DECODER_USDC_UNIT);
+  assert.strictEqual(DEFAULT_LARGE_THRESHOLD, 100n * DECODER_USDC_UNIT);
+  assert.strictEqual(DEFAULT_HUGE_THRESHOLD, 1_000n * DECODER_USDC_UNIT);
+  assert.strictEqual(DEFAULT_THRESHOLDS.large, DEFAULT_LARGE_THRESHOLD);
+  assert.strictEqual(DEFAULT_THRESHOLDS.huge, DEFAULT_HUGE_THRESHOLD);
+
+  const source = readFileSync(
+    new URL("../src/notifications/highlights.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(source, /import\s*\{[^}]*\bUSDC_UNIT\b[^}]*\}\s*from\s*["']\.\.\/stellar\/decode\.js["']/);
+  assert.doesNotMatch(source, /\bconst\s+USDC_UNIT\s*=/);
+});
+
+test("default highlight boundaries align with decoder USDC_UNIT", () => {
+  assert.equal(
+    highlightLevel(makeMarketEvent("claim_challenged", { stake: 100n * DECODER_USDC_UNIT - 1n })),
+    "none",
+  );
+  assert.equal(
+    highlightLevel(makeMarketEvent("claim_challenged", { stake: 100n * DECODER_USDC_UNIT })),
+    "large",
+  );
+  assert.equal(
+    highlightLevel(makeMarketEvent("claim_challenged", { stake: 1_000n * DECODER_USDC_UNIT - 1n })),
+    "large",
+  );
+  assert.equal(
+    highlightLevel(makeMarketEvent("claim_challenged", { stake: 1_000n * DECODER_USDC_UNIT })),
+    "huge",
+  );
 });

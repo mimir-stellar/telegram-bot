@@ -39,6 +39,7 @@ function validateLedger(ledger: unknown, label = "ledger"): number {
  * @param ledger Target ledger sequence number (non-negative integer)
  * @param anchor Known reference ledger and its close time
  * @param avgSeconds Average close time in seconds per ledger (default: 5)
+ * @throws {InvalidLedgerError} If any input is invalid or the estimated time overflows the Date range
  */
 export function estimateLedgerTime(
   ledger: number,
@@ -78,7 +79,14 @@ export function estimateLedgerTime(
 
   const deltaLedgers = ledger - anchor.ledger;
   const deltaMs = Math.round(deltaLedgers * avgSeconds * 1000);
-  const estimatedTime = new Date(anchorTimeMs + deltaMs);
+  const estimatedTimeMs = anchorTimeMs + deltaMs;
+  const estimatedTime = new Date(estimatedTimeMs);
+
+  if (!Number.isFinite(estimatedTimeMs) || Number.isNaN(estimatedTime.getTime())) {
+    throw new InvalidLedgerError(
+      `Estimated ledger time is out of valid Date range for ledger ${ledger}`,
+    );
+  }
 
   return {
     iso: estimatedTime.toISOString(),

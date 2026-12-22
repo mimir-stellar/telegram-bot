@@ -31,6 +31,10 @@ function cursorPreview(cursor: string | null): string {
   return compact.length <= 24 ? compact : `${compact.slice(0, 23)}…`;
 }
 
+function escapeCodeSpan(text: string): string {
+  return text.replace(/[\\`]/g, "\\$&");
+}
+
 export function statusMessage(
   config: BotConfig,
   status: PollerStatus,
@@ -45,7 +49,7 @@ export function statusMessage(
         : "stopped";
 
   const lines: string[] = [
-    `*Status* — ${lifecycle} on Stellar ${networkLabel(config)}`,
+    `*Status* — ${lifecycle} on Stellar ${escapeMd(networkLabel(config))}`,
     `Channel preview: ${config.channelPreviewMode ? "enabled" : "disabled"}`,
     "",
     `Chain tip: ${status.latestLedger ?? "unknown"}`,
@@ -85,7 +89,7 @@ export function statusMessage(
 
   for (const target of status.targets) {
     lines.push(
-      `· mimir\\-${target.source} \\(${escapeMd(target.version ?? "v1")}\\) \`${target.contractId}\``,
+      `· mimir\\-${escapeMd(target.source)} \\(${escapeMd(target.version ?? "v1")}\\) \`${escapeCodeSpan(target.contractId)}\``,
       `  last event ledger: ${target.lastEventLedger ?? "none seen"}`,
       `  cursor: \`${cursorPreview(target.cursor)}\``,
     );
@@ -132,10 +136,10 @@ export function statusMessage(
 }
 
 export function lastEventMessage(config: BotConfig, status: PollerStatus): string {
-  const lines = [`*Last observed events* — Stellar ${networkLabel(config)}`, ""];
+  const lines = [`*Last observed events* — Stellar ${escapeMd(networkLabel(config))}`, ""];
 
   for (const target of status.targets) {
-    lines.push(`*mimir\\-${target.source}*`);
+    lines.push(`*mimir\\-${escapeMd(target.source)}*`);
     if (!target.lastEvent) {
       lines.push("No event has been observed since this process started\\.", "");
       continue;

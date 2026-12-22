@@ -6,6 +6,7 @@
     { "path": ["poller", "deadLetter", "futureField"], "value": 2 },
     { "path": ["poller", "lastError", "futureField"], "value": true },
     { "path": ["poller", "lastRestartGap", "futureField"], "value": true },
+    { "path": ["poller", "instanceLock", "futureField"], "value": true },
     { "path": ["poller", "targets", 1, "futureField"], "value": "added" },
     { "path": ["config", "futureField"], "value": true },
     { "path": ["config", "envFile", "futureField"], "value": true },
@@ -60,6 +61,18 @@
       "path": ["dependencies", "route", "reason"],
       "value": 7,
       "errors": ["$.dependencies.route.reason: expected string or null, got number"]
+    },
+    {
+      "operation": "replace",
+      "path": ["poller", "instanceLock", "pid"],
+      "value": 0,
+      "errors": ["$.poller.instanceLock.pid: 0 is below the minimum 1"]
+    },
+    {
+      "operation": "replace",
+      "path": ["poller", "instanceLock", "ageMs"],
+      "value": -1,
+      "errors": ["$.poller.instanceLock.ageMs: -1 is below the minimum 0"]
     }
   ]
 }

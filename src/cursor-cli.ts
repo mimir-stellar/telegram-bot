@@ -9,7 +9,15 @@ import { randomUUID } from "node:crypto";
 import { access, link, mkdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { config as loadDotenv } from "dotenv";
-import { pathToFileURL } from "node:url";
+
+import {
+  CliUsageError,
+  EXIT_ERROR,
+  EXIT_OK,
+  EXIT_USAGE,
+  exitCodeForCliError,
+  isDirectExecution,
+} from "./cli.js";
 
 import {
   checkCursorConsistency,
@@ -922,9 +930,9 @@ function parseOptions(args: string[]): CliOptions {
 }
 
 function parseLedger(value: string, label: string): number {
-  if (!/^\d+$/.test(value)) throw new Error(`${label} must be a non-negative integer`);
+  if (!/^\d+$/.test(value)) throw new CliUsageError(`${label} must be a non-negative integer`);
   const parsed = Number(value);
-  if (!Number.isSafeInteger(parsed)) throw new Error(`${label} is out of range`);
+  if (!Number.isSafeInteger(parsed)) throw new CliUsageError(`${label} is out of range`);
   return parsed;
 }
 
@@ -954,7 +962,7 @@ export async function runCursorCli(options: RunCursorCliOptions = {}): Promise<{
     action !== "migrate"
   ) {
     errOut(`[cursor] ${CURSOR_USAGE}`);
-    return { exitCode: 1 };
+    return { exitCode: EXIT_USAGE };
   }
 
   let parsedOptions: CliOptions;
@@ -963,14 +971,14 @@ export async function runCursorCli(options: RunCursorCliOptions = {}): Promise<{
   } catch (err) {
     const message = err instanceof Error ? err.message : "invalid options";
     errOut(`[cursor] ${message.replace(/\s+/g, " ").slice(0, 300)}`);
-    return { exitCode: 1 };
+    return { exitCode: EXIT_USAGE };
   }
 
   const cursorFile = resolvePath(parsedOptions.file ?? process.env.CURSOR_FILE ?? "./data/cursor.json");
 
   try {
     if (action === "check") {
-      if (!parsedOptions.archive) throw new Error("check requires --archive PATH");
+      if (!parsedOptions.archive) throw new CliUsageError("check requires --archive PATH");
       const report = await checkCursor({
         cursorFile,
         archivePath: resolvePath(parsedOptions.archive),
@@ -1003,7 +1011,7 @@ export async function runCursorCli(options: RunCursorCliOptions = {}): Promise<{
     }
 
     if (action === "preview") {
-      if (!parsedOptions.to) throw new Error("preview requires --to LEDGER");
+      if (!parsedOptions.to) throw new CliUsageError("preview requires --to LEDGER");
       const preview = await previewRecovery({
         cursorFile,
         proposedLedger: parseLedger(parsedOptions.to, "--to"),
@@ -1052,7 +1060,7 @@ export async function runCursorCli(options: RunCursorCliOptions = {}): Promise<{
     if (action === "migrate") {
       const targets = resolveTargetConfigFromEnv();
       if (!targets) {
-        throw new Error("migrate requires MARKET_CONTRACT_ID and SQUAD_CONTRACT_ID");
+        throw new CliUsageError("migrate requires MARKET_CONTRACT_ID and SQUAD_CONTRACT_ID");
       }
       const lockFile = resolvePath(process.env.INSTANCE_LOCK_FILE ?? "./data/poller.lock");
       const result = await migrateCursor({
@@ -1067,7 +1075,7 @@ export async function runCursorCli(options: RunCursorCliOptions = {}): Promise<{
       return { exitCode: 0 };
     }
 
-    if (!parsedOptions.from) throw new Error("restore requires --from PATH");
+    if (!parsedOptions.from) throw new CliUsageError("restore requires --from PATH");
     const backupFile = resolvePath(parsedOptions.from);
     const lockFile = resolvePath(process.env.INSTANCE_LOCK_FILE ?? "./data/poller.lock");
     const expectedLiveDigest =
@@ -1113,7 +1121,7 @@ export async function runCursorCli(options: RunCursorCliOptions = {}): Promise<{
     }
     const message = err instanceof Error ? err.message : "cursor command failed";
     errOut(`[cursor] ${message.replace(/\s+/g, " ").slice(0, 300)}`);
-    return { exitCode: 1 };
+    return { exitCode: exitCodeForCliError(err, EXIT_ERROR) };
   }
 }
 
@@ -1136,13 +1144,12 @@ function resolveTargetConfigFromEnv(): TargetFingerprintConfig | undefined {
 async function main(): Promise<void> {
   loadDotenv({ path: process.env.DOTENV_CONFIG_PATH || ".env" });
   const { exitCode } = await runCursorCli();
-  if (exitCode !== 0) {
+  if (exitCode !== EXIT_OK) {
     process.exit(exitCode);
   }
 }
 
-const invokedPath = process.argv[1];
-if (invokedPath && import.meta.url === pathToFileURL(invokedPath).href) {
+if (isDirectExecution(import.meta.url)) {
   main().catch((err: unknown) => {
     const message = err instanceof Error ? err.message : "cursor command failed";
     console.error(`[cursor] ${message.replace(/\s+/g, " ").slice(0, 300)}`);
