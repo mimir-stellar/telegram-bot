@@ -370,6 +370,8 @@ export interface BotConfig extends StellarConfig {
    */
   operatorTelegramUserId: string | null;
   pollIntervalMs: number;
+  /** Fully failed poll cycles before the process exits for a persistent RPC outage. */
+  consecutiveFailureExitThreshold?: number;
   startLookbackLedgers: number;
   cursorFile: string;
   /** Persisted poller counters across restarts. */
@@ -533,6 +535,9 @@ export const DEFAULT_TELEGRAM_SEND_TIMEOUT_MS = 10_000;
 /** Default cooldown applied to a destination route after a Telegram permission failure. */
 export const DEFAULT_ROUTE_COOLDOWN_MS = 300_000;
 
+/** Default consecutive fully-failed poll cycles before requesting a restart. */
+export const DEFAULT_CONSECUTIVE_FAILURE_EXIT_THRESHOLD = 5;
+
 export class ConfigError extends Error {
   readonly problems: string[];
 
@@ -556,6 +561,7 @@ const DEFAULTS = {
   networkPassphrase: NETWORK_PASSPHRASES.testnet,
   pollIntervalMs: 30_000,
   minPollIntervalMs: 5_000,
+  consecutiveFailureExitThreshold: DEFAULT_CONSECUTIVE_FAILURE_EXIT_THRESHOLD,
   startLookbackLedgers: 60,
   cursorFile: "./data/cursor.json",
   countersFile: "./data/counters.json",
@@ -1347,6 +1353,11 @@ export function loadConfig(): BotConfig {
     allowedChatIds: c.allowedChatIds("ALLOWED_CHAT_IDS"),
     operatorTelegramUserId: c.optionalUserId("OPERATOR_TELEGRAM_USER_ID"),
     pollIntervalMs: c.int("POLL_INTERVAL_MS", DEFAULTS.pollIntervalMs, DEFAULTS.minPollIntervalMs),
+    consecutiveFailureExitThreshold: c.int(
+      "CONSECUTIVE_FAILURE_EXIT_THRESHOLD",
+      DEFAULTS.consecutiveFailureExitThreshold,
+      1,
+    ),
     startLookbackLedgers: c.int("START_LOOKBACK_LEDGERS", DEFAULTS.startLookbackLedgers, 0),
     cursorFile: path.resolve(process.cwd(), c.get("CURSOR_FILE") ?? DEFAULTS.cursorFile),
     countersFile: path.resolve(process.cwd(), c.get("COUNTERS_FILE") ?? DEFAULTS.countersFile),
@@ -1726,6 +1737,7 @@ export const CONFIG_KEYS: readonly ConfigKeySpec[] = [
   { key: "ALLOWED_CHAT_IDS", secret: true },
   { key: "OPERATOR_TELEGRAM_USER_ID", secret: true },
   { key: "POLL_INTERVAL_MS", secret: false, hasBuiltInDefault: true },
+  { key: "CONSECUTIVE_FAILURE_EXIT_THRESHOLD", secret: false, hasBuiltInDefault: true },
   { key: "START_LOOKBACK_LEDGERS", secret: false, hasBuiltInDefault: true },
   { key: "CURSOR_FILE", secret: false, hasBuiltInDefault: true },
   { key: "ACKNOWLEDGE_CURSOR_REPLAY", secret: false, hasBuiltInDefault: true },

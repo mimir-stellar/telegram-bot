@@ -25,6 +25,7 @@ import "./status.js";
 import "./events.js";
 import "./activity.js";
 import "./claim.js";
+import "./closing.js";
 import "./fees.js"; // operator-only: summarize fee events from retained window
 import "./audit.js";
 import "./contracts.js";

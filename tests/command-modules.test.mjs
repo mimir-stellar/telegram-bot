@@ -41,6 +41,7 @@ const MENU = [
   "events",
   "activity",
   "claim",
+  "closing",
   "fees",
   "audit",
   "contracts",

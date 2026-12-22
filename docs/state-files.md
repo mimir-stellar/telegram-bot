@@ -49,6 +49,28 @@ Operational reference describing all on-disk state files maintained by the Mimir
 - **Default Path**: `${cursorFile}.corrupt.<YYYY-MM-DDTHH-mm-ss-sssZ>`
 - **Write Pattern**: Atomic `rename` of the corrupt primary cursor file.
 - **Recovery Role**: Preserves corrupt bytes for forensic examination without blocking the poller from starting cold.
+- **Doctor Visibility**: `npm run doctor` counts these artifacts (see "Doctor reporting of quarantine artifacts" below).
+
+### Doctor reporting of quarantine artifacts
+
+`npm run doctor` (see [`src/doctor-cli.ts`](../src/doctor-cli.ts)) closes the loop on every
+quarantine path in this document. It scans the directories holding the cursor file,
+digest checkpoint, message index and follow store for two artifact shapes:
+
+- `<stateFile>.corrupt.<stamp>` — quarantine copies of corrupt cursor, message-index,
+  digest-checkpoint and follow-store files. The stamp is either the shared dashed ISO
+  form (`2026-11-19T00-00-00-000Z`, produced by `formatQuarantineStamp` in
+  [`src/poller.ts`](../src/poller.ts)) or bare epoch milliseconds.
+- `quarantine-<stamp>-<index>.jsonl` — preserved undecodable-event records written by
+  the event quarantine.
+
+The doctor reports only metadata: file **count**, the **newest** artifact timestamp
+(parsed from the filename stamp, falling back to file mtime) and the **total size** in
+bytes. A non-zero count is a `WARN`, never a `FAIL`, because quarantined files never
+block the bot. Artifact **contents are never read or printed** — corrupt bytes may
+contain anything, so the doctor opens only directory listings and file stats. The same
+summary (`count`, `totalBytes`, `newestTimestamp`) is carried into the support bundle's
+`doctor.quarantine` section as structured metadata.
 
 ### 4. Dead-Letter Queue File (`DEAD_LETTER_FILE`)
 - **Writer Module**: [`src/deadLetter.ts`](../src/deadLetter.ts) (`createDeadLetterQueue`)
