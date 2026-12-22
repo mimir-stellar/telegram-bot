@@ -25,6 +25,7 @@ import "./status.js";
 import "./events.js";
 import "./activity.js";
 import "./claim.js";
+import "./closing.js";
 import "./audit.js";
 import "./contracts.js";
 import "./filters.js";

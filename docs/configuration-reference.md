@@ -39,6 +39,7 @@ The `.env.example` file contains the base configuration. The bot uses strict env
 
 ### Poller Tuning & Safeguards
 - `POLL_INTERVAL_MS`: How often to query the RPC for new events. Minimum is 5000ms. Testnet ledgers close roughly every 5 seconds.
+- `CONSECUTIVE_FAILURE_EXIT_THRESHOLD`: Number of consecutive poll cycles in which every RPC target fails before the process flushes its cursor and exits with `EXIT_RPC_PERSISTENT` (code `3`). Defaults to `5`; must be a positive integer. Any successful target scan resets the count.
 - `START_LOOKBACK_LEDGERS`: On a cold start (no cursor file), the number of recent ledgers to check for events. Defaults to 60. Limits unbounded backfilling.
 - `CURSOR_FILE`: Path to a persistent JSON file where the bot stores its last-seen ledger cursor.
 - `FOLLOW_FILE`: Optional path to the persistent JSON follow store. When set, `/follow`, `/unfollow`, `/follows`, and follow-store imports are serialized per path and persisted with asynchronous temp-file-then-rename writes so file I/O does not block the event loop.
@@ -117,8 +118,8 @@ Shareable event archives (JSONL captures produced by the archive helpers) can be
 ## Operational Behavior
 
 ### RPC Failures and Rate Limits
-- **Behavior**: If the Stellar RPC is unreachable, returns HTTP 5xx, or rate-limits the bot (HTTP 429), the polling cycle catches the error, logs a warning, and skips the cycle.
-- **Safeguard**: The bot does not crash. The next cycle attempts the poll again from the same cursor. The health endpoint will start reporting degraded if the failure duration exceeds `HEALTH_STALE_MS`.
+- **Behavior**: If the Stellar RPC is unreachable, returns HTTP 5xx, or rate-limits the bot (HTTP 429), the polling cycle catches the error, logs a warning, and skips the cycle. The next cycle attempts the poll again from the same cursor.
+- **Safeguard**: After `CONSECUTIVE_FAILURE_EXIT_THRESHOLD` fully failed cycles (default `5`), the process flushes the cursor, shuts down, and exits with `EXIT_RPC_PERSISTENT` (code `3`) so a supervisor can restart it with a fresh RPC connection. A successful scan resets the failure count. Before the threshold, the health endpoint reports degraded if the failure duration exceeds `HEALTH_STALE_MS`.
 
 ### Telegram Failures and Rate Limits
 - **Behavior**: If Telegram's API is unreachable or rate-limits the bot (HTTP 429), the `grammy` framework handles standard retry-after backoffs. If the dispatch completely fails, the bot logs the failure.

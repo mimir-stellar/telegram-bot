@@ -74,6 +74,29 @@ Both services run as a non-root user, matching the production `Dockerfile`, and 
 
 Do not run the mock stack in production.
 
+### Image contents
+
+The image never carries credentials or state: `.dockerignore` excludes dotenv
+files (`.env`, `.env.*`, `*.env`) and runtime state (`data/*`, `cursor.json*`,
+`*.jsonl`, `*.db`, `*.bak`), and the runtime stage of the `Dockerfile` copies
+only `dist/` and `package*.json`. `.env.example` is the one dotenv-shaped file
+that ships — it is a credential-free template.
+
+CI enforces this on every push and pull request: it builds the image locally
+(no registry credentials, no push), lists the files inside the container, and
+fails if any forbidden path is present. Reproduce it locally with:
+
+```bash
+docker build --tag mimir-telegram-bot:local .
+docker run --rm --entrypoint sh mimir-telegram-bot:local \
+  -c 'find /app -maxdepth 4 \( -name ".*" -o -name "*.json" -o -name "*.jsonl" -o -name "*.db" -o -name "*.sqlite*" -o -name "*.bak" \) -print' \
+  > image-contents.txt
+node scripts/check-image-contents.mjs --list image-contents.txt --context .
+```
+
+`npm run image:check` runs the build-context half of the same check without
+Docker.
+
 ## Common Commands
 
 ```bash

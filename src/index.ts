@@ -20,6 +20,7 @@ import {
   loadConfig,
   networkLabel,
 } from "./config.js";
+import { EXIT_RPC_PERSISTENT } from "./exitCodes.js";
 import { formatFeatureFlags } from "./notifications/featureFlags.js";
 import { auditEntry, createAuditLog } from "./audit.js";
 import { InstanceLockError } from "./instanceLock.js";
@@ -67,7 +68,10 @@ function installProcessHandlers(): void {
 /** Redacted shutdown marker: what stopped the process, and nothing else. */
 function auditShutdownEntry(signal: string) {
   return auditEntry("shutdown", {
-    detail: `stopped by ${signal === "SIGTERM" ? "SIGTERM" : "SIGINT"}`,
+    detail:
+      signal === "SIGTERM" || signal === "SIGINT"
+        ? `stopped by ${signal}`
+        : `stopped after ${signal}`,
   });
 }
 
@@ -270,6 +274,11 @@ async function main(): Promise<void> {
 
   const atomEvents = new AtomEventRing(config.atomFeedMaxEntries);
   const audit = createAuditLog();
+  let shuttingDown = false;
+  let persistentRpcShutdownPending = false;
+  let persistentRpcShutdown = () => {
+    persistentRpcShutdownPending = true;
+  };
   audit.record(
     auditEntry("boot", {
       detail: `network=${networkLabel(config)} poll=${config.pollIntervalMs}ms`,
@@ -287,12 +296,14 @@ async function main(): Promise<void> {
       : undefined,
     audit,
     metrics,
+    onPersistentRpcFailure: () => persistentRpcShutdown(),
   });
   const bot = createBot({
     config,
     status: () => poller.status(),
     recentEvents: () => poller.recentEvents(),
     recentClaimEvents: () => poller.recentClaimEvents(),
+    recentSquadEvents: () => poller.recentSquadEvents(),
     audit,
     metrics,
     pause: () => poller.pause(),
@@ -357,8 +368,6 @@ async function main(): Promise<void> {
       });
   }
 
-  let shuttingDown = false;
-
   /**
    * First signal: drain. The poller stops scheduling, drops what it has not
    * sent, waits a bounded time for the cycle in flight, and flushes its cursor
@@ -368,16 +377,23 @@ async function main(): Promise<void> {
    * is still safe for the file itself (write-then-rename), and the cost is a
    * cold-ish resume bounded by the last completed cycle.
    */
-  const shutdown = (signal: "SIGINT" | "SIGTERM") => {
+  const shutdown = (signal: string, exitCode = 0) => {
+    // Only a repeated operator signal forces exit; an internal trigger during drain is a no-op.
+    if (shuttingDown && signal !== "SIGINT" && signal !== "SIGTERM") return;
     if (shuttingDown) {
       Logger.warn("shutdown", `[shutdown] ${signal} received again during drain; forcing exit`, {
         signal,
         forced: true,
       });
-      process.exit(forcedSignalExitCode(signal));
+      process.exit(forcedSignalExitCode(signal === "SIGTERM" ? "SIGTERM" : "SIGINT"));
     }
     shuttingDown = true;
-    Logger.info("shutdown", `[shutdown] ${signal} received, draining`, { signal });
+    const isSignal = signal === "SIGINT" || signal === "SIGTERM";
+    Logger.info(
+      "shutdown",
+      `[shutdown] ${isSignal ? `${signal} received` : `${signal}; draining`}`,
+      isSignal ? { signal } : { reason: signal },
+    );
 
     // Transition readiness to false immediately before stopping polling so
     // supervisors stop routing probes/work while liveness stays 200 during drain.
@@ -471,7 +487,7 @@ async function main(): Promise<void> {
       // Flush last so entries recorded while stopping are persisted.
       await poller.flushAuditFile().catch(() => undefined);
       await Logger.flush().catch(() => undefined);
-      process.exit(0);
+      process.exit(exitCode);
     })();
   };
 
@@ -481,6 +497,9 @@ async function main(): Promise<void> {
   // drain path is wired, detach those early handlers so a signal runs the
   // graceful shutdown instead.
   poller.detachEarlySignalHandlers();
+
+  persistentRpcShutdown = () => shutdown("persistent RPC failure", EXIT_RPC_PERSISTENT);
+  if (persistentRpcShutdownPending) persistentRpcShutdown();
 
   process.on("SIGINT", () => shutdown("SIGINT"));
   process.on("SIGTERM", () => shutdown("SIGTERM"));
