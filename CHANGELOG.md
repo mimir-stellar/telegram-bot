@@ -18,6 +18,18 @@ All notable changes to this project are documented here.
   kill, a replacement with a different hostname is refused until the lease
   expires. Covered by `tests/instance-lock.test.mjs`.
 
+**Validate event ids and ledgers in scan-diff inputs** (#1313)
+
+- `scan-diff` now rejects duplicate event ids within one input report instead
+  of silently keeping the last event, and rejects missing or non-numeric
+  ledgers instead of sorting them as `0` or `NaN`. Validation applies to both
+  the JSON report path (`diffScans`) and streamed JSONL captures; the CLI
+  reports the error on stderr and exits `2`.
+- `reviveScanReport` validates each scanner event's `eventId` and `ledger`
+  (and the report's `ledgers.oldest`/`ledgers.latest` metadata) before
+  reviving bigint fields. Covered by `tests/scan-diff-cli.test.mjs` and
+  `tests/scan-reviver.test.mjs`.
+
 **Durable state writes across power loss** (#1322)
 
 - The cursor, counters, cursor backup metadata and message-index writers now

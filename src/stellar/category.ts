@@ -4,10 +4,16 @@
 export const MAX_CATEGORY_LENGTH = 128;
 
 /**
- * Control characters that are stripped during normalisation.
- * Covers C0-C1 controls, format characters and zero-width characters.
+ * Unicode line/paragraph separators and narrow no-break space that should be
+ * normalised to a regular space rather than stripped, so words do not merge.
  */
-const CONTROL_CHARS = /[\u0000-\u0008\u000E-\u001F\u007F-\u009F\u200B-\u200F\u2028-\u202F\u2060-\u206F\uFEFF]/g;
+const UNICODE_WHITESPACE = /[\u2028\u2029\u202F]/g;
+
+/**
+ * Control characters that are stripped during normalisation.
+ * Covers C0-C1 controls, format characters, zero-width and bidi characters.
+ */
+const CONTROL_CHARS = /[\u0000-\u0008\u000E-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
 
 /**
  * Normalise a free-form category string coming from on-chain data so that
@@ -15,11 +21,13 @@ const CONTROL_CHARS = /[\u0000-\u0008\u000E-\u001F\u007F-\u009F\u200B-\u200F\u20
  *
  * Rules (applied in order):
  *  1. Unicode NFKC normalisation (folds full-width and compatibility variants).
- *  2. Strip control characters (C0/C1, format and zero-width characters).
- *  3. Trim leading and trailing whitespace.
- *  4. Collapse inner whitespace into a single space.
- *  5. Lowercase.
- *  6. Bound the length to MAX_CATEGORY_LENGTH code points.
+ *  2. Replace Unicode line/paragraph separators and narrow no-break space
+ *     (U+2028, U+2029, U+202F) with a regular space.
+ *  3. Strip control characters (C0/C1, format, bidi and zero-width characters).
+ *  4. Trim leading and trailing whitespace.
+ *  5. Collapse inner whitespace into a single space.
+ *  6. Lowercase.
+ *  7. Bound the length to MAX_CATEGORY_LENGTH code points.
  *
  * @param raw category string (or any value) to normalise
  * @returns the normalised category string, or "" for null/undefined
@@ -34,19 +42,22 @@ export function normalizeCategory(raw: unknown): string {
   // 1. Unicode NFKC normalisation.
   value = value.normalize("NFKC");
 
-  // 2. Strip control characters.
+  // 2. Replace Unicode whitespace-like separators with a regular space.
+  value = value.replace(UNICODE_WHITESPACE, " ");
+
+  // 3. Strip control characters.
   value = value.replace(CONTROL_CHARS, "");
 
-  // 3. Trim.
+  // 4. Trim.
   value = value.trim();
 
-  // 4. Collapse inner whitespace.
+  // 5. Collapse inner whitespace.
   value = value.replace(/\s+/g, " ");
 
-  // 5. Lowercase.
+  // 6. Lowercase.
   value = value.toLowerCase();
 
-  // 6. Bound length (by code points to avoid splitting surrogate pairs).
+  // 7. Bound length (by code points to avoid splitting surrogate pairs).
   const codePoints = Array.from(value);
   if (codePoints.length > MAX_CATEGORY_LENGTH) {
     value = codePoints.slice(0, MAX_CATEGORY_LENGTH).join("");

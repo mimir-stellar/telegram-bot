@@ -79,6 +79,33 @@ function revivePayload(payload: ScanJsonEvent["payload"]): ScanJsonEvent["payloa
   return revived;
 }
 
+function isValidLedger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+/**
+ * Validate the identity and ledger of a single scanner event before reviving it.
+ */
+function validateEvent(
+  event: unknown,
+  targetIndex: number,
+  eventIndex: number,
+): asserts event is ScanJsonEvent {
+  const where = `targets[${targetIndex}].events[${eventIndex}]`;
+  if (!event || typeof event !== "object" || Array.isArray(event)) {
+    throw new ScanReviverError(`missing or invalid event at ${where}`);
+  }
+  const candidate = event as Partial<ScanJsonEvent>;
+  if (typeof candidate.eventId !== "string" || candidate.eventId.trim() === "") {
+    throw new ScanReviverError(`missing or invalid 'eventId' in ${where}`);
+  }
+  if (!isValidLedger(candidate.ledger)) {
+    throw new ScanReviverError(
+      `missing or invalid 'ledger' in ${where}: expected a non-negative safe integer`,
+    );
+  }
+}
+
 /**
  * Revive bigint fields in a single ScanJsonEvent.
  */
@@ -92,10 +119,21 @@ function reviveEvent(event: ScanJsonEvent): ScanJsonEvent {
 /**
  * Revive bigint fields in a ScanJsonTarget.
  */
-function reviveTarget(target: ScanJsonTarget): ScanJsonTarget {
+function reviveTarget(target: unknown, targetIndex: number): ScanJsonTarget {
+  if (!target || typeof target !== "object" || Array.isArray(target)) {
+    throw new ScanReviverError(`missing or invalid target at targets[${targetIndex}]`);
+  }
+  const candidate = target as Partial<ScanJsonTarget>;
+  if (!Array.isArray(candidate.events)) {
+    throw new ScanReviverError(`missing or invalid 'events' in targets[${targetIndex}]`);
+  }
+  const events = candidate.events.map((event, eventIndex) => {
+    validateEvent(event, targetIndex, eventIndex);
+    return reviveEvent(event);
+  });
   return {
-    ...target,
-    events: target.events.map(reviveEvent),
+    ...(candidate as ScanJsonTarget),
+    events,
   };
 }
 
@@ -136,7 +174,13 @@ export function reviveScanReport(json: string): ScanJsonReport {
   if (!report.rpcUrl || typeof report.rpcUrl !== "string") {
     throw new ScanReviverError("missing or invalid 'rpcUrl' field");
   }
-  if (!report.ledgers || typeof report.ledgers !== "object") {
+  if (
+    !report.ledgers ||
+    typeof report.ledgers !== "object" ||
+    Array.isArray(report.ledgers) ||
+    !isValidLedger((report.ledgers as { oldest?: unknown }).oldest) ||
+    !isValidLedger((report.ledgers as { latest?: unknown }).latest)
+  ) {
     throw new ScanReviverError("missing or invalid 'ledgers' field");
   }
   if (!Array.isArray(report.targets)) {
@@ -144,7 +188,7 @@ export function reviveScanReport(json: string): ScanJsonReport {
   }
 
   // Revive bigint fields in each target
-  const revivedTargets = report.targets.map(reviveTarget);
+  const revivedTargets = report.targets.map((target, index) => reviveTarget(target, index));
 
   return {
     format: "mimir-scan-v1",

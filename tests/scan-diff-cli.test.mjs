@@ -502,3 +502,124 @@ test("scan-diff JSONL rejects buffer overflow, oversized lines, missing identity
     },
   );
 });
+
+test("diffScans rejects duplicate event ids within one report instead of keeping the last", () => {
+  const duplicateBefore = {
+    events: [
+      { id: "evt-1", ledger: 100, payload: { value: "first" } },
+      { id: "evt-1", ledger: 100, payload: { value: "last" } },
+    ],
+  };
+  assert.throws(
+    () => diffScans(duplicateBefore, { events: [] }),
+    /Duplicate event id "evt-1" in before report at index 1/,
+  );
+
+  const duplicateAfter = {
+    events: [
+      { eventId: "evt-2", ledger: 101, payload: { value: "first" } },
+      { eventId: "evt-2", ledger: 101, payload: { value: "last" } },
+    ],
+  };
+  assert.throws(
+    () => diffScans({ events: [] }, duplicateAfter),
+    /Duplicate event id "evt-2" in after report at index 1/,
+  );
+
+  // The same id on both sides is the normal comparison case, not a duplicate.
+  assert.deepEqual(
+    diffScans(
+      { events: [{ id: "evt-1", ledger: 100, payload: { value: "same" } }] },
+      { events: [{ id: "evt-1", ledger: 100, payload: { value: "same" } }] },
+    ),
+    [],
+  );
+});
+
+test("diffScans rejects missing or non-numeric ledgers instead of using 0 or NaN", () => {
+  const invalidLedgers = [undefined, null, "100", "abc", Number.NaN, Infinity, -1, 1.5];
+  for (const ledger of invalidLedgers) {
+    const report = {
+      events: [{ id: "evt-1", ...(ledger !== undefined ? { ledger } : {}) }],
+    };
+    assert.throws(
+      () => diffScans(report, { events: [] }),
+      /Invalid ledger for event "evt-1" in before report at index 0/,
+      `before ledger=${String(ledger)}`,
+    );
+    assert.throws(
+      () => diffScans({ events: [] }, report),
+      /Invalid ledger for event "evt-1" in after report at index 0/,
+      `after ledger=${String(ledger)}`,
+    );
+  }
+
+  // Ledger 0 is a valid numeric boundary value and must not be replaced or reordered as NaN.
+  assert.deepEqual(
+    diffScans({ events: [{ id: "evt-0", ledger: 0 }] }, { events: [] }),
+    [{ id: "evt-0", ledger: 0, status: "removed" }],
+  );
+});
+
+test("diffScans rejects events without a usable event id", () => {
+  assert.throws(
+    () => diffScans({ events: [{ ledger: 100 }] }, { events: [] }),
+    /Missing or invalid event id in before report at index 0/,
+  );
+});
+
+test("scan-diff CLI exits 2 and reports duplicate event ids and invalid ledgers on stderr", async () => {
+  const valid = { events: [{ id: "evt-1", ledger: 100 }] };
+  await withFixtures(
+    {
+      "valid.json": valid,
+      "duplicates.json": {
+        events: [
+          { id: "evt-1", ledger: 100 },
+          { id: "evt-1", ledger: 101 },
+        ],
+      },
+      "missing-ledger.json": { events: [{ id: "evt-1" }] },
+      "string-ledger.json": { events: [{ id: "evt-1", ledger: "abc" }] },
+    },
+    ({ "valid.json": ok, "duplicates.json": dup, "missing-ledger.json": missing, "string-ledger.json": bad }) => {
+      for (const args of [
+        [dup, ok],
+        [ok, dup],
+        [missing, ok],
+        [ok, bad],
+      ]) {
+        const res = runDistCli([...args, "--json"]);
+        assert.equal(res.status, 2);
+        assert.equal(res.stdout, "");
+      }
+
+      const dupRes = runDistCli([dup, ok]);
+      assert.equal(dupRes.status, 2);
+      assert.match(dupRes.stderr, /Duplicate event id "evt-1" in before report/);
+
+      const ledgerRes = runDistCli([ok, bad]);
+      assert.equal(ledgerRes.status, 2);
+      assert.match(ledgerRes.stderr, /Invalid ledger for event "evt-1" in after report/);
+    },
+  );
+});
+
+test("scan-diff JSONL rejects duplicate event ids within one capture", async () => {
+  const duplicateLines = [
+    JSON.stringify({ type: "event", ledger: 100, eventId: "dup-1", payload: { v: 1 } }),
+    JSON.stringify({ type: "event", ledger: 100, eventId: "dup-1", payload: { v: 2 } }),
+  ].join("\n") + "\n";
+
+  await assert.rejects(
+    () => streamDiffJsonlStreams(chunksOf(duplicateLines), chunksOf("")),
+    (err) => err instanceof ScanDiffRecordError && /duplicate event id "dup-1"/.test(err.message),
+  );
+
+  await withFixtures({ "duplicate.jsonl": duplicateLines, "empty.jsonl": "" }, ({ "duplicate.jsonl": dup, "empty.jsonl": empty }) => {
+    const res = runDistCli([dup, empty]);
+    assert.equal(res.status, 2);
+    assert.equal(res.stdout, "");
+    assert.match(res.stderr, /duplicate event id "dup-1"/);
+  });
+});

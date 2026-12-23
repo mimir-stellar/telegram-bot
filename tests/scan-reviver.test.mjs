@@ -570,3 +570,90 @@ test("handles zero bigint values", () => {
   assert.strictEqual(typeof revived.targets[0].events[0].payload.totalPaid, "bigint");
   assert.strictEqual(revived.targets[0].events[0].payload.totalPaid, 0n);
 });
+
+// ── Event id and ledger validation ───────────────────────────────────────────
+
+function reportWithEvent(event) {
+  return {
+    format: "mimir-scan-v1",
+    network: "test",
+    rpcUrl: "https://example.com",
+    ledgers: { oldest: 1, latest: 100 },
+    targets: [
+      {
+        source: "market",
+        contractId: MARKET_CONTRACT,
+        pages: 1,
+        eventCount: 1,
+        truncated: false,
+        lastEventLedger: 100,
+        cursor: "test",
+        startLedger: 1,
+        startClamped: false,
+        histogram: { claim_created: 1 },
+        events: [event],
+      },
+    ],
+  };
+}
+
+test("rejects events with missing or invalid eventId", () => {
+  const validPayload = { name: "claim_created", claimId: 1 };
+  for (const eventId of [undefined, null, "", "   ", 42]) {
+    const event = {
+      ledger: 100,
+      txHash: "a".repeat(64),
+      ...(eventId !== undefined ? { eventId } : {}),
+      summary: "test",
+      payload: validPayload,
+    };
+    assert.throws(
+      () => reviveScanReport(JSON.stringify(reportWithEvent(event))),
+      (err) => err instanceof ScanReviverError && /missing or invalid 'eventId'/.test(err.message),
+      `eventId=${String(eventId)}`,
+    );
+  }
+});
+
+test("rejects events with missing or non-numeric ledgers", () => {
+  const eventId = "evt-1";
+  const validPayload = { name: "claim_created", claimId: 1 };
+  for (const ledger of [undefined, null, "100", "abc", Number.NaN, Infinity, -1, 1.5]) {
+    const event = {
+      ...(ledger !== undefined ? { ledger } : {}),
+      txHash: "a".repeat(64),
+      eventId,
+      summary: "test",
+      payload: validPayload,
+    };
+    assert.throws(
+      () => reviveScanReport(JSON.stringify(reportWithEvent(event))),
+      (err) => err instanceof ScanReviverError && /missing or invalid 'ledger'/.test(err.message),
+      `ledger=${String(ledger)}`,
+    );
+  }
+});
+
+test("rejects report ledgers whose oldest or latest is missing or non-numeric", () => {
+  for (const ledgers of [
+    { oldest: 1 },
+    { latest: 100 },
+    { oldest: "1", latest: 100 },
+    { oldest: 1, latest: "100" },
+    { oldest: null, latest: 100 },
+    { oldest: 1, latest: Number.NaN },
+  ]) {
+    const report = {
+      format: "mimir-scan-v1",
+      network: "test",
+      rpcUrl: "https://example.com",
+      ledgers,
+      targets: [],
+    };
+    assert.throws(
+      () => reviveScanReport(JSON.stringify(report)),
+      (err) => err instanceof ScanReviverError && /missing or invalid 'ledgers' field/.test(err.message),
+      JSON.stringify(ledgers),
+    );
+  }
+});

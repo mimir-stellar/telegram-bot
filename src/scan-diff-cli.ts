@@ -10,6 +10,7 @@ import {
   DEFAULT_MAX_JSONL_LINE_BYTES,
   DEFAULT_MAX_SCAN_DIFF_BUFFERED_EVENTS,
   ScanDiffMemoryLimitError,
+  ScanDiffRecordError,
   streamScanJsonlEvents,
   type StreamedScanJsonlEvent,
 } from "./stellar/jsonl-stream.js";
@@ -192,26 +193,48 @@ function resolveReportEventKey(ev: ScanEvent | null | undefined): string | null 
   return eventKey(ev as DedupableEvent);
 }
 
+function isValidLedger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function indexReportEvents(
+  report: ScanReport,
+  label: "before" | "after",
+): Map<string, ScanEvent> {
+  const events = Array.isArray(report.events) ? report.events : [];
+  const indexed = new Map<string, ScanEvent>();
+  for (let index = 0; index < events.length; index += 1) {
+    const ev = events[index] as ScanEvent | null | undefined;
+    if (!ev || typeof ev !== "object" || Array.isArray(ev)) {
+      throw new Error(`Invalid event in ${label} report at index ${index}: expected an object`);
+    }
+    const key = resolveReportEventKey(ev);
+    if (key === null) {
+      throw new Error(
+        `Missing or invalid event id in ${label} report at index ${index}: expected a non-empty id/eventId or txHash+topic`,
+      );
+    }
+    if (!isValidLedger(ev.ledger)) {
+      throw new Error(
+        `Invalid ledger for event ${JSON.stringify(key)} in ${label} report at index ${index}: missing or non-numeric (expected a non-negative safe integer)`,
+      );
+    }
+    if (indexed.has(key)) {
+      throw new Error(
+        `Duplicate event id ${JSON.stringify(key)} in ${label} report at index ${index}`,
+      );
+    }
+    indexed.set(key, ev);
+  }
+  return indexed;
+}
+
 export function diffScans(
   beforeReport: ScanReport,
   afterReport: ScanReport,
 ): EventDiff[] {
-  const beforeEvents = Array.isArray(beforeReport.events) ? beforeReport.events : [];
-  const afterEvents = Array.isArray(afterReport.events) ? afterReport.events : [];
-  const beforeMap = new Map<string, ScanEvent>();
-  const afterMap = new Map<string, ScanEvent>();
-  for (const ev of beforeEvents) {
-    const key = resolveReportEventKey(ev);
-    if (key !== null) {
-      beforeMap.set(key, ev);
-    }
-  }
-  for (const ev of afterEvents) {
-    const key = resolveReportEventKey(ev);
-    if (key !== null) {
-      afterMap.set(key, ev);
-    }
-  }
+  const beforeMap = indexReportEvents(beforeReport, "before");
+  const afterMap = indexReportEvents(afterReport, "after");
 
   const diffs: EventDiff[] = [];
   const allIds = Array.from(new Set([...beforeMap.keys(), ...afterMap.keys()]));
@@ -219,15 +242,15 @@ export function diffScans(
     const before = beforeMap.get(id);
     const after = afterMap.get(id);
     if (!before && after) {
-      diffs.push({ id, ledger: Number(after.ledger ?? 0), status: "added" });
+      diffs.push({ id, ledger: after.ledger, status: "added" });
     } else if (before && !after) {
-      diffs.push({ id, ledger: Number(before.ledger ?? 0), status: "removed" });
+      diffs.push({ id, ledger: before.ledger, status: "removed" });
     } else if (before && after) {
       const fields = compareEventRecords(before, after);
       if (fields.length > 0) {
         diffs.push({
           id,
-          ledger: Number(after.ledger ?? before.ledger ?? 0),
+          ledger: after.ledger,
           status: "changed",
           fields,
         });
@@ -358,6 +381,16 @@ export async function streamDiffJsonlStreams(
   const counters = { added: 0, removed: 0, changed: 0, unchanged: 0 };
   let peakBufferedEvents = 0;
 
+  const duplicateKeyError = (
+    item: StreamedScanJsonlEvent,
+    source: string | undefined,
+  ): ScanDiffRecordError =>
+    new ScanDiffRecordError(
+      `duplicate event id ${JSON.stringify(item.key)}`,
+      item.lineNumber,
+      source,
+    );
+
   const checkBufferBound = (liveCount: number) => {
     if (liveCount > peakBufferedEvents) peakBufferedEvents = liveCount;
     if (liveCount > maxBufferedEvents) {
@@ -386,10 +419,16 @@ export async function streamDiffJsonlStreams(
       if (unsortedMode) {
         if (bHead !== null) {
           const item = (await beforeStream.take())!;
+          if (unsortedBefore.has(item.key)) {
+            throw duplicateKeyError(item, options.beforeSource);
+          }
           unsortedBefore.set(item.key, item);
         }
         if (aHead !== null) {
           const item = (await afterStream.take())!;
+          if (unsortedAfter.has(item.key)) {
+            throw duplicateKeyError(item, options.afterSource);
+          }
           unsortedAfter.set(item.key, item);
         }
         checkBufferBound(unsortedBefore.size + unsortedAfter.size);
@@ -409,6 +448,9 @@ export async function streamDiffJsonlStreams(
         if (nextB === null || nextB.ledger !== targetLedger) break;
         const item = (await beforeStream.take())!;
         beforeStream.lastLedger = item.ledger;
+        if (beforeBucket.has(item.key)) {
+          throw duplicateKeyError(item, options.beforeSource);
+        }
         beforeBucket.set(item.key, item);
         checkBufferBound(beforeBucket.size + afterBucket.size);
       }
@@ -418,6 +460,9 @@ export async function streamDiffJsonlStreams(
         if (nextA === null || nextA.ledger !== targetLedger) break;
         const item = (await afterStream.take())!;
         afterStream.lastLedger = item.ledger;
+        if (afterBucket.has(item.key)) {
+          throw duplicateKeyError(item, options.afterSource);
+        }
         afterBucket.set(item.key, item);
         checkBufferBound(beforeBucket.size + afterBucket.size);
       }
@@ -431,8 +476,18 @@ export async function streamDiffJsonlStreams(
         (nextA !== null && nextA.ledger < targetLedger)
       ) {
         unsortedMode = true;
-        for (const [k, v] of beforeBucket) unsortedBefore.set(k, v);
-        for (const [k, v] of afterBucket) unsortedAfter.set(k, v);
+        for (const [k, v] of beforeBucket) {
+          if (unsortedBefore.has(k)) {
+            throw duplicateKeyError(v, options.beforeSource);
+          }
+          unsortedBefore.set(k, v);
+        }
+        for (const [k, v] of afterBucket) {
+          if (unsortedAfter.has(k)) {
+            throw duplicateKeyError(v, options.afterSource);
+          }
+          unsortedAfter.set(k, v);
+        }
         checkBufferBound(unsortedBefore.size + unsortedAfter.size);
       } else {
         diffBucketMaps(beforeBucket, afterBucket, diffs, counters);
@@ -670,7 +725,13 @@ export async function runScanDiffCli(argv: string[] = process.argv.slice(2)): Pr
     return EXIT_ERROR;
   }
 
-  const diffs = diffScans(beforeReport, afterReport);
+  let diffs: EventDiff[];
+  try {
+    diffs = diffScans(beforeReport, afterReport);
+  } catch (err) {
+    process.stderr.write(`${(err as Error).message}\n`);
+    return EXIT_ERROR;
+  }
   process.stdout.write(
     parsedArgs.json
       ? formatDiffsJson(diffs, { before: parsedArgs.beforePath, after: parsedArgs.afterPath })
