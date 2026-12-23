@@ -43,6 +43,7 @@ import "./leaderboard.js";
 import "./log-export.js"; // hidden: operator log export
 import "./match-preview.js"; // hidden: operator subscription match count
 import "./digest-preview.js"; // hidden: operator pending digest preview
+import "./ping.js"; // hidden: operator Telegram round-trip check
 
 import { COMMAND_DETAILS } from "./help-detail.js";
 import {
@@ -165,6 +166,7 @@ export {
   DIGEST_PREVIEW_UNAVAILABLE,
 } from "./digest-preview.js";
 export { feesCommand, feesMessage } from "./fees.js";
+export { handlePingCommand, pingCommand, pongMessage, formatPong } from "./ping.js";
 export { followCommand, followQuotaMessage } from "./follow.js";
 export { unfollowCommand } from "./unfollow.js";
 export { followsCommand } from "./follows.js";

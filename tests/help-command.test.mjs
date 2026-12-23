@@ -78,8 +78,9 @@ for (const operatorId of [null, "42"]) {
         assert.ok(description.length >= 1 && description.length <= 256);
       }
     }
-    // The three hidden operator tools are registered even when omitted from the menu.
-    assert.equal(handlers.size, ALL_LINES.length + 3, "disabled operator handlers still enforce authorization");
+    // Hidden operator tools (export, matchpreview, digestpreview, ping) are
+    // registered even when omitted from the menu.
+    assert.equal(handlers.size, ALL_LINES.length + 4, "disabled operator handlers still enforce authorization");
   });
 }
 
