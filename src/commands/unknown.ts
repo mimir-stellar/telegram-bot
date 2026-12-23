@@ -18,6 +18,9 @@ export type { UnknownCommandMessages };
 /** How long to suppress repeated hints to the same chat, in milliseconds. */
 export const HINT_COOLDOWN_MS = 30_000;
 
+/** Maximum entries the cooldown map may hold before eviction runs. */
+export const MAX_HINT_MAP_SIZE = 10_000;
+
 /** Cooldown map: chatId → timestamp of last hint sent. */
 const lastHintAt = new Map<number, number>();
 
@@ -117,7 +120,40 @@ export function canSendHint(chatId: number, nowMs: number = Date.now()): boolean
 
 /** Record that a hint was sent to `chatId` at `nowMs`. */
 export function recordHint(chatId: number, nowMs: number = Date.now()): void {
+  if (!lastHintAt.has(chatId) && lastHintAt.size >= MAX_HINT_MAP_SIZE) {
+    evictExpired(nowMs);
+    if (lastHintAt.size >= MAX_HINT_MAP_SIZE) {
+      evictOldest();
+    }
+  }
   lastHintAt.set(chatId, nowMs);
+}
+
+/** Number of entries currently in the cooldown map. */
+export function hintMapSize(): number {
+  return lastHintAt.size;
+}
+
+function evictExpired(nowMs: number): void {
+  for (const [id, ts] of lastHintAt) {
+    if (nowMs - ts >= HINT_COOLDOWN_MS) {
+      lastHintAt.delete(id);
+    }
+  }
+}
+
+function evictOldest(): void {
+  let oldestId: number | undefined;
+  let oldestTs = Infinity;
+  for (const [id, ts] of lastHintAt) {
+    if (ts < oldestTs) {
+      oldestTs = ts;
+      oldestId = id;
+    }
+  }
+  if (oldestId !== undefined) {
+    lastHintAt.delete(oldestId);
+  }
 }
 
 /**

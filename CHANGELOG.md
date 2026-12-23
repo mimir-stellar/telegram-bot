@@ -18,6 +18,14 @@ All notable changes to this project are documented here.
   kill, a replacement with a different hostname is refused until the lease
   expires. Covered by `tests/instance-lock.test.mjs`.
 
+**Bounded unknown-command hint cooldowns**
+
+- The in-memory per-chat cooldown map in `src/commands/unknown.ts` now holds at
+  most `MAX_HINT_MAP_SIZE` (10,000) chats. When a new chat arrives at capacity,
+  expired cooldowns are dropped first, then the oldest one if the map is still
+  full; a chat evicted that way may get another hint before its 30-second
+  cooldown ends. Covered by `tests/unknown-command.test.mjs`.
+
 **Validate event ids and ledgers in scan-diff inputs** (#1313)
 
 - `scan-diff` now rejects duplicate event ids within one input report instead

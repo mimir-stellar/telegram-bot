@@ -23,7 +23,9 @@ import {
   canSendHint,
   recordHint,
   clearHintState,
+  hintMapSize,
   HINT_COOLDOWN_MS,
+  MAX_HINT_MAP_SIZE,
 } from "../dist/commands/unknown.js";
 
 import { createBot, clearHintState as botClearHintState, registerCommandHandlers } from "../dist/bot.js";
@@ -238,6 +240,80 @@ test("clearHintState with a chatId only clears that chat", () => {
   clearHintState(111);
   assert.equal(canSendHint(111, now + 1000), true);   // cleared
   assert.equal(canSendHint(222, now + 1000), false);  // still throttled
+  clearHintState();
+});
+
+// ---------------------------------------------------------------------------
+// Unit: bounded map eviction
+// ---------------------------------------------------------------------------
+
+test("MAX_HINT_MAP_SIZE is a positive integer", () => {
+  assert.ok(Number.isInteger(MAX_HINT_MAP_SIZE));
+  assert.ok(MAX_HINT_MAP_SIZE > 0);
+});
+
+test("hintMapSize reflects the number of tracked chats", () => {
+  clearHintState();
+  assert.equal(hintMapSize(), 0);
+  recordHint(1, 1000);
+  assert.equal(hintMapSize(), 1);
+  recordHint(2, 1000);
+  assert.equal(hintMapSize(), 2);
+  clearHintState();
+});
+
+test("map never exceeds MAX_HINT_MAP_SIZE", () => {
+  clearHintState();
+  const now = Date.now();
+  for (let i = 0; i < MAX_HINT_MAP_SIZE + 100; i++) {
+    recordHint(i, now);
+  }
+  assert.ok(hintMapSize() <= MAX_HINT_MAP_SIZE);
+  clearHintState();
+});
+
+test("eviction prefers expired entries over active ones", () => {
+  clearHintState();
+  const now = Date.now();
+  // Fill map to capacity with expired entries.
+  for (let i = 0; i < MAX_HINT_MAP_SIZE; i++) {
+    recordHint(i, now - HINT_COOLDOWN_MS);
+  }
+  assert.equal(hintMapSize(), MAX_HINT_MAP_SIZE);
+  // Insert one more — should trigger expired-entry sweep.
+  recordHint(MAX_HINT_MAP_SIZE, now);
+  // All expired entries should be gone, only the new one remains.
+  assert.equal(hintMapSize(), 1);
+  assert.equal(canSendHint(MAX_HINT_MAP_SIZE, now + 1), false);
+  clearHintState();
+});
+
+test("eviction removes oldest entry when nothing is expired", () => {
+  clearHintState();
+  const now = Date.now();
+  // Fill to capacity with still-active entries (ascending timestamps).
+  for (let i = 0; i < MAX_HINT_MAP_SIZE; i++) {
+    recordHint(i, now + i);
+  }
+  assert.equal(hintMapSize(), MAX_HINT_MAP_SIZE);
+  // Insert one more — oldest (chatId 0) should be evicted.
+  recordHint(MAX_HINT_MAP_SIZE, now + MAX_HINT_MAP_SIZE);
+  assert.equal(hintMapSize(), MAX_HINT_MAP_SIZE);
+  assert.equal(canSendHint(0, now + 1), true, "oldest entry was evicted");
+  assert.equal(canSendHint(MAX_HINT_MAP_SIZE, now + MAX_HINT_MAP_SIZE + 1), false, "new entry is tracked");
+  clearHintState();
+});
+
+test("updating an existing chat does not trigger eviction", () => {
+  clearHintState();
+  const now = Date.now();
+  for (let i = 0; i < MAX_HINT_MAP_SIZE; i++) {
+    recordHint(i, now);
+  }
+  // Re-record an existing chat — should not evict anything.
+  recordHint(0, now + 1000);
+  assert.equal(hintMapSize(), MAX_HINT_MAP_SIZE);
+  assert.equal(canSendHint(0, now + 1001), false, "updated entry still tracked");
   clearHintState();
 });
 
