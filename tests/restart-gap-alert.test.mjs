@@ -159,7 +159,9 @@ test("deduplicates across restarts so restarting does not repeat the alert for t
     await poller1.start();
     await until(() => poller1.status().restartGaps >= 1, "restart gap detected instance 1");
     await until(() => operatorAlerts.length === 1, "operator alerted instance 1");
-    await poller1.stop();
+    // A restart goes through shutdown(), which drains the in-flight cycle and
+    // flushes the rewound cursor; stop() can return before that save lands.
+    await poller1.shutdown();
 
     assert.equal(operatorAlerts.length, 1);
 

@@ -14,6 +14,22 @@
 
 import { scValToNative, type rpc, type xdr } from "@stellar/stellar-sdk";
 
+const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
+
+/**
+ * Decode a byte sequence strictly as UTF-8.
+ *
+ * Uses a fatal `TextDecoder` so invalid UTF-8 sequences never produce U+FFFD
+ * replacement characters as event names; returns `""` on invalid bytes.
+ */
+function decodeUtf8Bytes(bytes: Uint8Array): string {
+  try {
+    return UTF8_DECODER.decode(bytes);
+  } catch {
+    return "";
+  }
+}
+
 /**
  * Read an ScVal's arm name (`scvSymbol`, `scvString`, …) without decoding its
  * value.
@@ -49,11 +65,12 @@ function scValRawValue(first: unknown): unknown {
  * Extract the event name from the first topic symbol of a raw Soroban event.
  *
  * Soroban contract events encode the event name as an `xdr.ScVal` (symbol,
- * string, or bytes) in `topic[0]`.
+ * string, or bytes) in `topic[0]`. Byte-encoded topics are decoded with a fatal
+ * UTF-8 decoder so invalid byte sequences never produce replacement characters.
  *
  * Returns the decoded event name string, or `""` if the event is malformed,
- * missing topics, or topic[0] is not a valid event name string/symbol.
- * Never throws.
+ * missing topics, contains invalid UTF-8 bytes, or topic[0] is not a valid
+ * event name string/symbol. Never throws.
  */
 export function peekEventName(rawEvent: unknown): string {
   if (!rawEvent || typeof rawEvent !== "object") {
@@ -77,11 +94,7 @@ export function peekEventName(rawEvent: unknown): string {
 
   // If already a Buffer / Uint8Array
   if (first instanceof Uint8Array) {
-    try {
-      return Buffer.from(first).toString("utf8");
-    } catch {
-      return "";
-    }
+    return decodeUtf8Bytes(first);
   }
 
   // Fast path: a symbol/string ScVal already carries its text, so read it
@@ -95,7 +108,7 @@ export function peekEventName(rawEvent: unknown): string {
           return value;
         }
         if (value instanceof Uint8Array) {
-          return Buffer.from(value).toString("utf8");
+          return decodeUtf8Bytes(value);
         }
       }
     } catch {
@@ -110,7 +123,7 @@ export function peekEventName(rawEvent: unknown): string {
       return nativeVal;
     }
     if (nativeVal instanceof Uint8Array) {
-      return Buffer.from(nativeVal).toString("utf8");
+      return decodeUtf8Bytes(nativeVal);
     }
     return "";
   } catch {

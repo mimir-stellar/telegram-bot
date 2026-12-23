@@ -2,7 +2,8 @@
  * Unit tests for peekEventName and decodeEvent with shouldDecode hook.
  *
  * Verifies:
- *  - peekEventName with valid topic symbol, string, Uint8Array.
+ *  - peekEventName with valid topic symbol, string, Uint8Array, and ScVal bytes.
+ *  - peekEventName rejects invalid UTF-8 byte-encoded topics with "" (no U+FFFD replacement characters).
  *  - peekEventName reading symbol/string ScVal text directly (fast path, no scValToNative).
  *  - peekEventName with empty topics, missing topic array, null/undefined/non-object.
  *  - peekEventName with malformed or non-symbol/non-string ScVal types (never throws).
@@ -49,6 +50,67 @@ test("peekEventName extracts string from Uint8Array/Buffer topic[0]", () => {
     topic: [Buffer.from("market_settled", "utf8")],
   };
   assert.equal(peekEventName(rawEvent), "market_settled");
+});
+
+test("peekEventName extracts valid UTF-8 from ScVal bytes and multi-byte Uint8Array", () => {
+  assert.equal(
+    peekEventName({ topic: [xdr.ScVal.scvBytes(Buffer.from("market_settled", "utf8"))] }),
+    "market_settled"
+  );
+  assert.equal(
+    peekEventName({ topic: [new TextEncoder().encode("café_event")] }),
+    "café_event"
+  );
+  // Boundary case: empty byte buffer decodes to empty name.
+  assert.equal(peekEventName({ topic: [new Uint8Array(0)] }), "");
+});
+
+test("peekEventName rejects invalid UTF-8 bytes in raw Uint8Array/Buffer topic[0]", () => {
+  const invalidSequences = [
+    new Uint8Array([0xff, 0xfe]), // standalone invalid bytes
+    new Uint8Array([0xe2, 0x82]), // truncated 3-byte sequence
+    new Uint8Array([0xc0, 0xaf]), // overlong encoding
+    new Uint8Array([0xed, 0xa0, 0x80]), // UTF-16 surrogate half
+    Buffer.from([0x61, 0x62, 0x80]), // valid ASCII prefix followed by stray continuation byte
+  ];
+
+  for (const bytes of invalidSequences) {
+    assert.equal(peekEventName({ topic: [bytes] }), "");
+  }
+
+  // Shared fatal TextDecoder must remain usable after rejecting invalid bytes.
+  assert.equal(
+    peekEventName({ topic: [Buffer.from("deposited", "utf8")] }),
+    "deposited"
+  );
+});
+
+test("peekEventName rejects invalid UTF-8 bytes in ScVal bytes and fast-path symbol/string topics", () => {
+  const invalid = Buffer.from([0x61, 0xff]);
+
+  // ScVal bytes (decoded through scValToNative fallback)
+  assert.equal(peekEventName({ topic: [xdr.ScVal.scvBytes(invalid)] }), "");
+
+  // Fast-path ScVal shapes carrying invalid UTF-8 byte buffers
+  assert.equal(
+    peekEventName({ topic: [{ type: "scvSymbol", value: new Uint8Array([0xe2, 0x82]) }] }),
+    ""
+  );
+  assert.equal(
+    peekEventName({ topic: [{ type: "scvString", value: invalid }] }),
+    ""
+  );
+  assert.equal(
+    peekEventName({
+      topic: [
+        {
+          switch: () => ({ name: "scvString" }),
+          value: () => invalid,
+        },
+      ],
+    }),
+    ""
+  );
 });
 
 test("peekEventName reads a symbol ScVal's text directly (fast path)", () => {
