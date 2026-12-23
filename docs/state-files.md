@@ -91,6 +91,26 @@ contain anything, so the doctor opens only directory listings and file stats. Th
 summary (`count`, `totalBytes`, `newestTimestamp`) is carried into the support bundle's
 `doctor.quarantine` section as structured metadata.
 
+### Message index: permission errors are not corruption
+
+The message index (`src/notifications/message-index.ts`) quarantines a file only when
+its **content** is bad (invalid JSON, wrong schema) or it cannot be read for another
+I/O reason. A read that fails with `EACCES`, `EPERM` or `EROFS` means the bot user is
+not allowed to read the file, not that the file is corrupt, so the index:
+
+- leaves the file in place (no `.corrupt.<stamp>` copy is made) and keeps any entries
+  already held in memory;
+- logs `[message-index] permission denied reading index file <path> (<errno>) ...`
+  once per load, and exposes the problem as `loadIssue` (`{ kind: "permission", errno,
+  message }`) with `persistenceSuspended === true`;
+- skips writes while suspended (one `[message-index] not writing <path> ...` warning),
+  because writing the partial in-memory set would overwrite the entries it could not
+  read. New records still work in memory until restart.
+
+Fix the file's owner or mode for the bot user; the next `load()` that reads the file
+clears `loadIssue`, replaces the in-memory set with the on-disk entries and resumes
+persistence.
+
 ### 4. Dead-Letter Queue File (`DEAD_LETTER_FILE`)
 - **Writer Module**: [`src/deadLetter.ts`](../src/deadLetter.ts) (`createDeadLetterQueue`)
 - **Default Path**: `./data/dead-letter.json` (configured via `DEFAULTS.deadLetterFile` in [`src/config.ts`](../src/config.ts))

@@ -8,6 +8,16 @@ All notable changes to this project are documented here.
 
 ### Fixed
 
+**Keep the message index in place on permission errors** (#1296)
+
+- `MessageIndex.load()` no longer quarantines the index file when the read fails
+  with `EACCES`, `EPERM` or `EROFS`. The file stays where it is, loaded entries
+  are kept, a warning names the permission problem, and persistence pauses
+  (`persistenceSuspended`, `loadIssue`) so the unreadable entries are not
+  overwritten. A later successful `load()` resumes persistence. Corrupt content
+  and other read errors are still quarantined as before. See
+  `docs/state-files.md`; covered by `tests/message-index.test.mjs`.
+
 **Bounded unknown-command hint cooldowns**
 
 - The in-memory per-chat cooldown map in `src/commands/unknown.ts` now holds at

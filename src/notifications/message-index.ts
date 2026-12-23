@@ -6,6 +6,10 @@
  *
  * Bounded on entries and key/value sizes.
  * Corrupt files on load are moved aside (quarantined) rather than fatal.
+ * A file that cannot be read because of a permission error (EACCES, EPERM,
+ * EROFS) is not corrupt: it is left in place, a warning is logged and
+ * persistence pauses until a later load succeeds, so the entries on disk are
+ * never discarded or overwritten.
  */
 
 import { mkdir, readFile, rename } from "node:fs/promises";
@@ -41,6 +45,30 @@ export interface MessageIndexOptions {
   capacity?: number;
   /** Optional clock provider for timestamps. */
   now?: () => number;
+  /**
+   * File reader used by {@link MessageIndex.load}. Defaults to
+   * `fs/promises.readFile`; tests inject one to simulate errors such as
+   * EACCES that cannot be produced portably with file modes.
+   */
+  readFile?: (filePath: string, encoding: "utf8") => Promise<string>;
+}
+
+/** errno codes that mean "not allowed to read", not "content is corrupt". */
+export const MESSAGE_INDEX_PERMISSION_ERRNO_CODES: ReadonlySet<string> = new Set(["EACCES", "EPERM", "EROFS"]);
+
+/** Why the last {@link MessageIndex.load} could not read the index file. */
+export interface MessageIndexLoadIssue {
+  kind: "permission";
+  /** errno code reported by the file system, such as `EACCES`. */
+  errno: string;
+  message: string;
+}
+
+/** True when `err` is a file-system permission error rather than corruption. */
+export function isMessageIndexPermissionError(err: unknown): boolean {
+  const code =
+    err && typeof err === "object" && "code" in err ? (err as { code?: unknown }).code : undefined;
+  return typeof code === "string" && MESSAGE_INDEX_PERMISSION_ERRNO_CODES.has(code);
 }
 
 export function indexQuarantinePath(filePath: string, at: Date = new Date()): string {
@@ -77,6 +105,9 @@ export class MessageIndex {
   readonly capacity: number;
   readonly filePath: string | null;
   private readonly now: () => number;
+  private readonly readIndexFile: (filePath: string, encoding: "utf8") => Promise<string>;
+  private issue: MessageIndexLoadIssue | null = null;
+  private suspendedWriteWarned = false;
 
   /**
    * Map maintains insertion order.
@@ -90,10 +121,25 @@ export class MessageIndex {
     this.capacity = Number.isFinite(cap) ? Math.max(0, Math.floor(cap)) : DEFAULT_MESSAGE_INDEX_CAPACITY;
     this.filePath = options.filePath ?? null;
     this.now = options.now ?? Date.now;
+    this.readIndexFile = options.readFile ?? readFile;
   }
 
   get size(): number {
     return this.entries.size;
+  }
+
+  /**
+   * Set when the last load hit a permission error. While set, the file is left
+   * untouched: `persist()` skips writing so the unreadable entries on disk are
+   * not replaced by the (partial) in-memory set. Cleared by a successful load.
+   */
+  get loadIssue(): MessageIndexLoadIssue | null {
+    return this.issue;
+  }
+
+  /** True while persistence is paused because the index file was unreadable. */
+  get persistenceSuspended(): boolean {
+    return this.issue !== null;
   }
 
   /**
@@ -189,6 +235,11 @@ export class MessageIndex {
 
   /**
    * Load index from disk. Corrupt file is moved aside and an empty index is started.
+   *
+   * A permission error (see {@link MESSAGE_INDEX_PERMISSION_ERRNO_CODES}) is
+   * not treated as corruption: the file stays where it is, in-memory entries
+   * are kept, a warning names the problem, and persistence is suspended until
+   * a later `load()` reads the file successfully.
    */
   async load(): Promise<void> {
     if (!this.filePath) {
@@ -198,10 +249,23 @@ export class MessageIndex {
 
     let raw: string;
     try {
-      raw = await readFile(this.filePath, "utf8");
+      raw = await this.readIndexFile(this.filePath, "utf8");
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+        this.issue = null;
         this.entries.clear();
+        return;
+      }
+      if (isMessageIndexPermissionError(err)) {
+        const errno = (err as NodeJS.ErrnoException).code as string;
+        const message = err instanceof Error ? err.message : String(err);
+        this.issue = { kind: "permission", errno, message };
+        this.suspendedWriteWarned = false;
+        console.warn(
+          `[message-index] permission denied reading index file ${this.filePath} (${errno}); ` +
+            "leaving it in place and pausing index persistence until it is readable. " +
+            `Check the file's owner and mode for the bot user: ${message}`,
+        );
         return;
       }
       // If unreadable, quarantine and start clean
@@ -209,6 +273,8 @@ export class MessageIndex {
       this.entries.clear();
       return;
     }
+
+    this.issue = null;
 
     let parsed: unknown;
     try {
@@ -267,6 +333,16 @@ export class MessageIndex {
    */
   async persist(): Promise<void> {
     if (!this.filePath) {
+      return;
+    }
+    if (this.issue) {
+      if (!this.suspendedWriteWarned) {
+        this.suspendedWriteWarned = true;
+        console.warn(
+          `[message-index] not writing ${this.filePath}: the existing index could not be read ` +
+            `(${this.issue.errno}) and would be overwritten; reload after fixing permissions to resume persistence`,
+        );
+      }
       return;
     }
 
