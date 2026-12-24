@@ -308,7 +308,7 @@ Restore validates and normalizes the backup to the current version-1 cursor
 format, takes `INSTANCE_LOCK_FILE` (default `data/poller.lock`) to prevent the
 bot from starting or writing concurrently, and atomically replaces the live
 file. Stop the bot before restoring. A live process holding the lock makes the
-command fail; stale locks are handled by the same PID check used at startup.
+command fail; stale locks are handled by the same host and lease checks used at startup.
 Restoring an existing cursor requires `--force`; malformed or future-version
 files are always rejected. Pass `--ack-replay` (or `--acknowledge-replay`) when
 restoring an older backup to explicitly acknowledge intended event replay. If an
@@ -940,13 +940,25 @@ a downgrade.
 
 The poller takes an exclusive file lock (`data/poller.lock` by default, overridable
 with `INSTANCE_LOCK_FILE`) before it loads the cursor or starts Telegram long
-polling. The lock records only `pid`, `hostname`, and `acquiredAt` — never the
-bot token or any secret.
+polling. The lock records only `pid`, `hostname`, `acquiredAt`, and `renewedAt` —
+never the bot token or any secret. The holder renews `renewedAt` every 30 seconds.
 
 - A second live process against the same lock exits immediately with a clear
   error, so two notifiers cannot race the cursor or double-post events.
-- If the previous process died without releasing the lock, the next start
-  detects the dead pid, removes the stale file, and continues.
+- If the previous process died on the **same host** without releasing the lock,
+  the next start detects the dead pid, removes the stale file, and continues.
+- A lock held on **another host** (a different `hostname`, including a new
+  container) is never judged by its pid, which means nothing here. It is
+  refused until its lease has gone 2 minutes without a renewal, then reclaimed.
+  After a hard kill, a replacement on a new host therefore exits with the
+  lock error until the lease expires; let the supervisor retry, or delete the
+  lock file once you are sure the old process is gone.
+- A process that finds its lock taken over (for example after being suspended
+  past the lease) logs `[lock] lost instance lock` and stops polling;
+  `GET /health` then reports `stopped`.
+- Hosts sharing a lock file need reasonably synchronized clocks. Versions
+  without `renewedAt` never renew, so their lease runs from `acquiredAt`: stop
+  them before starting this version on another host.
 - Point `INSTANCE_LOCK_FILE` at the same persistent volume as `CURSOR_FILE` so
   the lock survives the same restarts the cursor does.
 

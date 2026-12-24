@@ -4373,7 +4373,15 @@ export function createPoller(deps: PollerDeps) {
       // Configs built without a lock path keep it next to the cursor it guards.
       const lockFile = config.lockFile ?? path.join(path.dirname(config.cursorFile), "poller.lock");
       try {
-        instanceLock = await acquireInstanceLock(lockFile);
+        instanceLock = await acquireInstanceLock(lockFile, {
+          // Another host reclaimed our expired lease (e.g. this one was
+          // suspended). It owns the cursor now, so stop polling.
+          onLost: () => {
+            void this.stop().catch((err) => {
+              console.error(`[poller] stop after losing the lock failed: ${errorMessage(err)}`);
+            });
+          },
+        });
         status.lockFile = instanceLock.path;
         status.lockPid = instanceLock.payload.pid;
         status.lockHostname = instanceLock.payload.hostname;

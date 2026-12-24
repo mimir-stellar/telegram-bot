@@ -18,6 +18,16 @@ All notable changes to this project are documented here.
   and other read errors are still quarantined as before. See
   `docs/state-files.md`; covered by `tests/message-index.test.mjs`.
 
+**Instance lock honors the holder's host and lease**
+
+- A lock held on another host is no longer reclaimed because its pid is not
+  running locally. The holder now renews `renewedAt` in the lock file every 30
+  seconds, and another host may reclaim the lock only after `staleMs` (now 2
+  minutes by default) without a renewal. Same-host dead-pid recovery is still
+  immediate. A poller that finds its lock taken over stops polling. After a hard
+  kill, a replacement with a different hostname is refused until the lease
+  expires. Covered by `tests/instance-lock.test.mjs`.
+
 **Bounded unknown-command hint cooldowns**
 
 - The in-memory per-chat cooldown map in `src/commands/unknown.ts` now holds at
