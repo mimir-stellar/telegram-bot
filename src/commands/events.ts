@@ -12,6 +12,7 @@ import { networkLabel } from "../config.js";
 import { escapeMd } from "../notifications/format.js";
 import { pageKeyboard, paginate } from "../notifications/pagination.js";
 import { txExplorerUrl } from "../stellar/client.js";
+import { PARTICIPANT_EVENT_NAMES } from "../stellar/participants.js";
 import {
   SQUAD_SIDE,
   formatUsdc,
@@ -195,6 +196,7 @@ export class RecentEventStore {
     summary: CanonicalEventSummary;
     claim?: DecodedEvent;
     squad?: DecodedEvent;
+    participant?: DecodedEvent;
   }>();
 
   constructor(maxEntries: number = DEFAULT_MAX_RETAINED_EVENTS) {
@@ -219,7 +221,10 @@ export class RecentEventStore {
         (event.payload.name === "market_created" || event.payload.name === "resolved")
           ? event
           : undefined;
-      this.recordSummary(toCanonicalEventSummary(event), claim, squad);
+      // Keep events that name a creator, challenger, depositor or claimer for
+      // /participants. Addresses stay in memory and are only ever counted.
+      const participant = PARTICIPANT_EVENT_NAMES.has(event.payload.name) ? event : undefined;
+      this.recordSummary(toCanonicalEventSummary(event), claim, squad, participant);
     }
   }
 
@@ -228,6 +233,7 @@ export class RecentEventStore {
     summary: CanonicalEventSummary,
     claim?: DecodedEvent,
     squad?: DecodedEvent,
+    participant?: DecodedEvent,
   ): void {
     if (this.maxEntries === 0) return;
     if (this.entries.has(summary.id)) {
@@ -238,7 +244,7 @@ export class RecentEventStore {
         this.entries.delete(oldest);
       }
     }
-    this.entries.set(summary.id, { summary, claim, squad });
+    this.entries.set(summary.id, { summary, claim, squad, participant });
   }
 
   /** Claim lookups share the summary store's deduplication, eviction and reset. */
@@ -252,6 +258,15 @@ export class RecentEventStore {
    */
   squadMarketEvents(): readonly DecodedEvent[] {
     return [...this.entries.values()].flatMap(({ squad }) => squad ?? []);
+  }
+
+  /**
+   * Retained events that carry participant addresses (claim created /
+   * challenged, squad created / deposited / claimed), oldest first. They share
+   * the summary store's window, deduplication, eviction and reset.
+   */
+  participantEvents(): readonly DecodedEvent[] {
+    return [...this.entries.values()].flatMap(({ participant }) => participant ?? []);
   }
 
   /** Return retained summaries ordered newest-first (descending by ledger). */

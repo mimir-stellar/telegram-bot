@@ -198,6 +198,14 @@ export const COMMAND_DETAILS: Record<string, CommandDetail> = {
     description: "Display a ranked leaderboard of challengers by net USDC winnings from retained settlement events. Shows the top 10 challengers with stake, net payout, and win count, along with the time window covered.",
     examples: ["/leaderboard"],
   },
+  participants: {
+    usage: "/participants",
+    arguments: "None",
+    whoCanRun: "Anyone in allowed chats",
+    operatorOnly: false,
+    description: "Count unique creators, challengers, depositors and claimers over the retained event window, and state the window covered. Only counts are shown, never addresses.",
+    examples: ["/participants"],
+  },
 };
 
 /**

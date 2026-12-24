@@ -93,6 +93,8 @@ export {
   healthMessage,
   lastEventMessage,
   leaderboardCommandMessage,
+  participantsCommandMessage,
+  participantsWindow,
   menuKeyboard,
   menuMessage,
   pauseMessage,

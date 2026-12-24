@@ -32,6 +32,7 @@ const PUBLIC_COMMANDS = [
   "unfollow",
   "follows",
   "leaderboard",
+  "participants",
 ];
 const OPERATOR_COMMANDS = ["fees", "audit", "pause", "resume"];
 const ALL_COMMANDS = [
@@ -58,6 +59,7 @@ const ALL_COMMANDS = [
   "unfollow",
   "follows",
   "leaderboard",
+  "participants",
 ];
 const FAKE_VALUE = "123456789" + ":TEST-ONLY-FAKE_VALUE-NEVER-USE";
 
