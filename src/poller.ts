@@ -4734,6 +4734,11 @@ export function createPoller(deps: PollerDeps) {
       return recentEvents.squadMarketEvents();
     },
 
+    /** Retained participant-bearing events backing `/participants`. */
+    recentParticipantEvents(): readonly DecodedEvent[] {
+      return recentEvents.participantEvents();
+    },
+
     /**
      * Run exactly one poll cycle and wait for it to finish.
      *

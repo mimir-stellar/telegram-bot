@@ -27,6 +27,7 @@
 | `/unfollow` | Remove a follow subscription | No | No |
 | `/follows` | List active follow subscriptions for this chat | No | No |
 | `/leaderboard` | Challenger payout leaderboard | No | No |
+| `/participants` | Unique participants in the retained window | No | Yes |
 
 ## Access Controls
 

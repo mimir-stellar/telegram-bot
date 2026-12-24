@@ -36,7 +36,17 @@ const EVENT_FIELD_MAP: Record<string, Array<{ role: Role; field: string }>> = {
   claim_reward: [{ role: "claimer", field: "recipient" }],
   claim_captain: [{ role: "claimer", field: "captain" }],
   claim_participant: [{ role: "claimer", field: "participant" }],
+  // Decoded event names emitted by src/stellar/decode.ts for the watched
+  // mimir-market and mimir-squad contracts.
+  claim_created: [{ role: "creator", field: "creator" }],
+  claim_challenged: [{ role: "challenger", field: "challenger" }],
+  market_created: [{ role: "creator", field: "captain" }],
+  deposited: [{ role: "depositor", field: "participant" }],
+  claimed: [{ role: "claimer", field: "participant" }],
 };
+
+/** Event names that carry at least one participant address. */
+export const PARTICIPANT_EVENT_NAMES: ReadonlySet<string> = new Set(Object.keys(EVENT_FIELD_MAP));
 
 function eventName(event: StellarEvent): string | undefined {
   if (typeof event.name === "string") return event.name;

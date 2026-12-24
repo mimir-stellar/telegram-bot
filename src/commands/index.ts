@@ -40,6 +40,7 @@ import "./follow.js";
 import "./unfollow.js";
 import "./follows.js";
 import "./leaderboard.js";
+import "./participants.js";
 import "./log-export.js"; // hidden: operator log export
 import "./match-preview.js"; // hidden: operator subscription match count
 import "./digest-preview.js"; // hidden: operator pending digest preview
@@ -177,3 +178,12 @@ export {
   leaderboardCommandMessage,
   resolvePayoutEvents,
 } from "./leaderboard.js";
+export {
+  describeParticipantsWindow,
+  participantsCommand,
+  participantsCommandMessage,
+  participantsWindow,
+  resolveParticipantEvents,
+  toParticipantEvent,
+  type ParticipantsWindow,
+} from "./participants.js";

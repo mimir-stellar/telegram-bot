@@ -68,6 +68,8 @@ export interface CommandDeps {
   recentClaimEvents?: () => readonly DecodedEvent[];
   /** Squad `market_created` / `resolved` events in the same window, for `/closing`. */
   recentSquadEvents?: () => readonly DecodedEvent[];
+  /** Participant-bearing events in the same window, for `/participants`. */
+  recentParticipantEvents?: () => readonly DecodedEvent[];
   /** Retained canonical event summaries for `/events`. */
   recentEvents?:
     | (() => readonly CanonicalEventSummary[])
