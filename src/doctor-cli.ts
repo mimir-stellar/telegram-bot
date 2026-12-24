@@ -582,6 +582,40 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
     });
   }
 
+  // 3b. Writability of instance lock directory
+  const lockSetting = effectiveEnv.INSTANCE_LOCK_FILE || "./data/poller.lock";
+  const resolvedLockPath = path.resolve(cwd, lockSetting);
+  const lockDir = path.dirname(resolvedLockPath);
+  const relLockDir = path.relative(cwd, lockDir) || lockDir;
+  const relLockPath = path.relative(cwd, resolvedLockPath) || resolvedLockPath;
+
+  try {
+    if (!existsSync(lockDir)) {
+      await mkdir(lockDir, { recursive: true });
+    }
+    const probeFile = path.join(
+      lockDir,
+      `.doctor-lock-probe-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    );
+    await writeFile(probeFile, "probe", "utf8");
+    await unlink(probeFile);
+    checks.push({
+      name: "instance-lock-directory",
+      status: "OK",
+      message: `Instance lock directory is writable (${relLockDir})`,
+    });
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    const codePrefix = code ? `${code}: ` : "";
+    checks.push({
+      name: "instance-lock-directory",
+      status: "FAIL",
+      message:
+        `Instance lock directory is not writable (${relLockDir}, lock ${relLockPath}): ${codePrefix}${err instanceof Error ? err.message : String(err)}. ` +
+        `Make the directory writable or set INSTANCE_LOCK_FILE to a writable path.`,
+    });
+  }
+
   // 4. Contract IDs validation via validateContractId
   for (const contractField of ["MARKET_CONTRACT_ID", "SQUAD_CONTRACT_ID"] as const) {
     const rawVal = effectiveEnv[contractField];

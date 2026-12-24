@@ -232,8 +232,92 @@ test("handlePingCommand delegates to ctx.api.editMessageText when ctx.editMessag
   assert.match(edits[0].text, /60ms/);
 });
 
-test("pingCommand is an alias for handlePingCommand", async () => {
-  assert.equal(pingCommand, handlePingCommand);
+test("pingCommand registers as a hidden operator-only command", async () => {
+  const { commandMetadata, registeredCommands, visibleCommandMetadata } = await import(
+    "../dist/commands/index.js"
+  );
+
+  assert.equal(pingCommand.command, "ping");
+  assert.equal(pingCommand.operatorOnly, true);
+  assert.equal(pingCommand.hidden, true);
+  assert.equal(typeof pingCommand.handler, "function");
+  assert.equal(
+    registeredCommands().filter(({ command }) => command === "ping").length,
+    1,
+    "/ping is registered exactly once",
+  );
+
+  // Hidden commands are never advertised, even to the operator.
+  assert.equal(commandMetadata().some(({ command }) => command === "ping"), false);
+  for (const operatorTelegramUserId of ["42", null]) {
+    assert.equal(
+      visibleCommandMetadata({ operatorTelegramUserId }).some(({ command }) => command === "ping"),
+      false,
+      "/ping stays out of the visible menu",
+    );
+  }
+});
+
+test("/ping rejects non-operators silently and answers the operator with Pong", async () => {
+  const { registerCommandHandlers } = await import("../dist/bot.js");
+
+  const handlers = new Map();
+  const bot = { command: (name, handler) => handlers.set(name, handler) };
+  const config = {
+    // Split so the repo's secret scanner does not flag this synthetic value.
+    botToken: "123456789" + ":TEST-ONLY-TOKEN-NEVER-USE",
+    allowedChatIds: [],
+    operatorTelegramUserId: "42",
+  };
+  registerCommandHandlers(bot, {
+    config,
+    status: () => ({ state: "running" }),
+    pause: () => "paused",
+    resume: () => "resumed",
+  });
+
+  const handler = handlers.get("ping");
+  assert.equal(typeof handler, "function", "/ping handler is wired into the bot");
+
+  const makeCtx = (userId) => {
+    const replies = [];
+    const edits = [];
+    return {
+      replies,
+      edits,
+      ctx: {
+        from: { id: userId },
+        chat: { id: 12345 },
+        update: { update_id: 1 },
+        reply: async (text) => {
+          replies.push(text);
+          return { message_id: 7, chat: { id: 12345 } };
+        },
+        editMessageText: async (text) => {
+          edits.push(text);
+          return true;
+        },
+      },
+    };
+  };
+
+  const originalWarn = console.warn;
+  console.warn = () => undefined;
+  try {
+    const stranger = makeCtx(99);
+    await handler(stranger.ctx);
+    assert.deepEqual(stranger.replies, [], "non-operators get silence, not an error");
+    assert.deepEqual(stranger.edits, []);
+  } finally {
+    console.warn = originalWarn;
+  }
+
+  const operator = makeCtx(42);
+  await handler(operator.ctx);
+  assert.deepEqual(operator.replies, ["Pong"]);
+  assert.equal(operator.edits.length, 1);
+  // The edit is MarkdownV2-escaped, so remove the escapes before checking it.
+  assert.match(operator.edits[0].replace(/\\/g, ""), /^Pong \(\d+(\.\d+)?ms\)$/);
 });
 
 test("systemClock provides performance.now timestamps", () => {

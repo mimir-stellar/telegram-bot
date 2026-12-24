@@ -959,6 +959,11 @@ never the bot token or any secret. The holder renews `renewedAt` every 30 second
 - Hosts sharing a lock file need reasonably synchronized clocks. Versions
   without `renewedAt` never renew, so their lease runs from `acquiredAt`: stop
   them before starting this version on another host.
+- If lock creation fails with `EACCES`/`EROFS`, `acquireInstanceLock` raises an
+  `InstanceLockError` (with `code`) naming the configured lock path and the fix
+  (make the directory writable or point `INSTANCE_LOCK_FILE` at a writable
+  path). The poller logs it as a warning and keeps running without a lock.
+  `npm run doctor` checks the same directory (`instance-lock-directory`).
 - Point `INSTANCE_LOCK_FILE` at the same persistent volume as `CURSOR_FILE` so
   the lock survives the same restarts the cursor does.
 

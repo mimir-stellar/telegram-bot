@@ -1,12 +1,22 @@
 /**
- * /ping command: verifies bot responsiveness and measures Telegram API round-trip latency.
+ * `/ping`: operator-only round-trip check.
+ *
+ * Replies "Pong" immediately, then edits that reply with the measured
+ * Telegram API round-trip time. Registered as a hidden operator command: it is
+ * never advertised in the menu or `/help`, and the registry's `operatorOnly`
+ * gate silently ignores non-operators before the handler runs. The handler also
+ * applies the same `ALLOWED_CHAT_IDS` policy as `/status`.
+ *
+ * The bot stays read-only: the command only sends and edits one message.
  */
 
 import { performance } from "node:perf_hooks";
 import type { Context } from "grammy";
 import { escapeMd, safeErrorMessage } from "../notifications/format.js";
-import { updateOrReplyMessage, TELEGRAM_OPTIONS } from "../bot.js";
+import { updateOrReplyMessage } from "../callbacks.js";
 import type { BotConfig } from "../config.js";
+import { defineCommand } from "./registry.js";
+import { TELEGRAM_OPTIONS } from "./runtime.js";
 
 /** Clock abstraction for measuring time, injectable for tests. */
 export interface Clock {
@@ -150,4 +160,16 @@ export async function handlePingCommand(
   }
 }
 
-export const pingCommand = handlePingCommand;
+/**
+ * The registered `/ping` module. `hidden` keeps it out of the menu and `/help`,
+ * and `operatorOnly` makes the central registrars reject every other user with
+ * the same silent gate `/audit`, `/pause` and `/resume` use.
+ */
+export const pingCommand = defineCommand({
+  command: "ping",
+  hidden: true,
+  operatorOnly: true,
+  handler: async (ctx, deps) => {
+    await handlePingCommand(ctx, { config: deps.config });
+  },
+});

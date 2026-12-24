@@ -4393,7 +4393,7 @@ export function createPoller(deps: PollerDeps) {
         // Only a live second instance is fatal. A lock that cannot be written
         // (read-only or missing data dir) must not stop the notifier, matching
         // how an unwritable cursor file is handled.
-        if (err instanceof InstanceLockError) throw err;
+        if (err instanceof InstanceLockError && err.code === undefined) throw err;
         console.warn(`[poller] could not take instance lock at ${lockFile}: ${errorMessage(err)}`);
       }
 

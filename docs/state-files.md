@@ -150,6 +150,7 @@ persistence.
 - **Reclaim**: On the same host, as soon as the PID is dead. On another host, only once the lease is more than 2 minutes old (`staleMs`, `DEFAULT_LOCK_STALE_MS`); the PID is ignored.
 - **Deleted**: Frees lock if deleted while stopped. If deleted while running, secondary processes could race until the next renewal restores it.
 - **Corrupt**: A file that cannot be parsed is treated as stale and reclaimed.
+- **Unwritable directory**: `EACCES`/`EROFS` during lock creation raises an `InstanceLockError` (logged as a warning; the poller keeps running) naming the lock path and suggesting a writable `INSTANCE_LOCK_FILE` (also checked by `npm run doctor` as `instance-lock-directory`).
 
 ### 8. Digest Delivery Journal (`DIGEST_DELIVERY_FILE`)
 - **Writer Module**: [`src/notifications/schedule.ts`](../src/notifications/schedule.ts) (`FileDigestDeliveryStore`)

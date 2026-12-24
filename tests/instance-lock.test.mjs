@@ -468,3 +468,27 @@ test("the poller stops when another host has taken over its lock", async (t) => 
     await poller.stop();
   }
 });
+
+test("acquireInstanceLock reports EACCES/EROFS with path and fix", async () => {
+  if (process.platform === "win32" || (process.getuid && process.getuid() === 0)) {
+    // Root bypasses directory permissions and Windows ignores chmod on directories.
+    return;
+  }
+  const dir = await mkdtemp(path.join(tmpdir(), "mimir-lock-ro-"));
+  const { chmod } = await import("node:fs/promises");
+  await chmod(dir, 0o555);
+  const lockFile = path.join(dir, "nested", "poller.lock");
+
+  await assert.rejects(
+    () => acquireInstanceLock(lockFile, { pid: process.pid, hostname: "ro" }),
+    (err) => {
+      assert.ok(err instanceof InstanceLockError);
+      assert.match(err.message, /Cannot create instance lock at/);
+      assert.match(err.message, new RegExp(lockFile.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+      assert.match(err.message, /INSTANCE_LOCK_FILE/);
+      assert.match(err.message, /EACCES|EROFS/);
+      assert.ok(err.code === "EACCES" || err.code === "EROFS");
+      return true;
+    },
+  );
+});

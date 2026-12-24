@@ -248,7 +248,9 @@ test("createPoller cold-starts on unsupported schema version without crashing", 
 
   await poller.start();
   await new Promise((r) => setTimeout(r, 80));
-  poller.stop();
+  // shutdown() drains the first cycle and flushes; stop() can return before the
+  // fresh cursor file is written, which made this read race on slow runners.
+  await poller.shutdown();
 
   const st = poller.status();
   assert.equal(st.cycles, 1);

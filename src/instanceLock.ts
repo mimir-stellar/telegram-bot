@@ -123,9 +123,13 @@ export interface InstanceLockHandle {
 }
 
 export class InstanceLockError extends Error {
-  constructor(message: string) {
+  /** Set when the lock path is unwritable (EACCES/EROFS) rather than held by another instance. */
+  readonly code?: "EACCES" | "EROFS";
+
+  constructor(message: string, code?: "EACCES" | "EROFS") {
     super(message);
     this.name = "InstanceLockError";
+    if (code) this.code = code;
   }
 }
 
@@ -149,6 +153,20 @@ export interface AcquireLockOptions {
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+function isUnwritableLockFsError(err: unknown): err is NodeJS.ErrnoException {
+  const code = (err as NodeJS.ErrnoException).code;
+  return code === "EACCES" || code === "EROFS";
+}
+
+function unwritableLockMessage(lockFile: string, err: NodeJS.ErrnoException): string {
+  const detail = err.code ? `${err.code}: ${errorMessage(err)}` : errorMessage(err);
+  return (
+    `Cannot create instance lock at ${lockFile} (${detail}). ` +
+    `Make the lock directory writable, or set INSTANCE_LOCK_FILE to a writable path ` +
+    `(for example on the same persistent volume as CURSOR_FILE).`
+  );
 }
 
 /** True when `pid` exists (or is unsignalable — treat as alive). */
@@ -229,7 +247,14 @@ export async function acquireInstanceLock(
   );
   const isProcessAliveFn = opts.isProcessAlive ?? isProcessAlive;
 
-  await mkdir(path.dirname(lockFile), { recursive: true });
+  try {
+    await mkdir(path.dirname(lockFile), { recursive: true });
+  } catch (err) {
+    if (isUnwritableLockFsError(err)) {
+      throw new InstanceLockError(unwritableLockMessage(lockFile, err), err.code as "EACCES" | "EROFS");
+    }
+    throw err;
+  }
 
   const acquiredAt = new Date(now()).toISOString();
   const payload: LockPayload = { version: 1, pid, hostname, acquiredAt, renewedAt: acquiredAt };
@@ -241,6 +266,9 @@ export async function acquireInstanceLock(
       await writeFile(lockFile, serializeLock(payload), { encoding: "utf8", flag: "wx" });
       return true;
     } catch (err) {
+      if (isUnwritableLockFsError(err)) {
+        throw new InstanceLockError(unwritableLockMessage(lockFile, err), err.code as "EACCES" | "EROFS");
+      }
       const code = (err as NodeJS.ErrnoException).code;
       if (code === "EEXIST") return false;
       throw err;
