@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
 import { Readable, Writable } from "node:stream";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -8,11 +10,16 @@ import path from "node:path";
 import { startRepl, render, scan, sampleConfig } from "../dist/dev/repl.js";
 import { MOCK_MARKET_CONTRACT_ID } from "../dist/stellar/mock-constants.js";
 
-const REPL_BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../dist/dev/repl.js");
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const REPL_BIN = path.resolve(ROOT, "dist/dev/repl.js");
+const REPL_SRC = path.resolve(ROOT, "src/dev/repl.ts");
+const TSX_CLI = path.resolve(ROOT, "node_modules/tsx/dist/cli.mjs");
+const SRC_DECODE_STATS_JS = path.resolve(ROOT, "src/stellar/decode-stats.js");
+const DIST_DECODE_STATS_JS = path.resolve(ROOT, "dist/stellar/decode-stats.js");
 
-function runReplPiped(inputCommands, env = {}) {
+function runReplWithArgs(args, inputCommands, env = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [REPL_BIN], {
+    const child = spawn(process.execPath, args, {
       stdio: ["pipe", "pipe", "pipe"],
       env: {
         PATH: process.env.PATH,
@@ -41,6 +48,10 @@ function runReplPiped(inputCommands, env = {}) {
     child.stdin.write(inputCommands.join("\n") + "\n.exit\n");
     child.stdin.end();
   });
+}
+
+function runReplPiped(inputCommands, env = {}) {
+  return runReplWithArgs([REPL_BIN], inputCommands, env);
 }
 
 // ── Acceptance Criteria: Starts Without .env or Network Access ──────────────
@@ -197,4 +208,82 @@ test("dev-repl: in-process render and scan functions work directly", () => {
   assert.equal(scanned.length, 2);
   assert.equal(scanned[0].payload.name, "claim_created");
   assert.equal(scanned[1].payload.name, "claim_challenged");
+});
+
+// ── No Import-Time Stub Writes (tsx, dist, and partial build boundary) ──────
+
+test("dev-repl: runs from tsx without writing a stub src/stellar/decode-stats.js", async () => {
+  assert.equal(
+    fs.existsSync(SRC_DECODE_STATS_JS),
+    false,
+    "precondition: src/stellar/decode-stats.js must not exist before tsx launch",
+  );
+
+  const { exitCode, stdout, stderr } = await runReplWithArgs(
+    [TSX_CLI, REPL_SRC],
+    ["help()", 'render("claim_created")', "scan(1)"],
+    {
+      BOT_TOKEN: undefined,
+      TELEGRAM_CHAT_ID: undefined,
+      STELLAR_RPC_URL: undefined,
+    },
+  );
+
+  assert.equal(exitCode, 0, `expected tsx REPL to exit 0, stderr: ${stderr}`);
+  assert.ok(stdout.includes("mimir>"));
+  assert.ok(stdout.includes("Mimir Developer REPL"));
+  assert.ok(stdout.includes("New claim"));
+  assert.ok(stdout.includes("[ledger 990] market: claim_created #7"));
+  assert.equal(
+    fs.existsSync(SRC_DECODE_STATS_JS),
+    false,
+    "tsx REPL must not write a stub decode-stats.js into src/stellar/",
+  );
+});
+
+test("dev-repl: runs from dist without modifying dist/stellar/decode-stats.js", async () => {
+  const beforeContent = fs.readFileSync(DIST_DECODE_STATS_JS, "utf8");
+  const beforeMtimeMs = fs.statSync(DIST_DECODE_STATS_JS).mtimeMs;
+
+  assert.ok(
+    beforeContent.includes("DecodeOutcomeStats"),
+    "dist/stellar/decode-stats.js should be the compiled module, not a stub",
+  );
+
+  const { exitCode, stdout, stderr } = await runReplPiped(['render("claim_created")']);
+
+  assert.equal(exitCode, 0, `expected dist REPL to exit 0, stderr: ${stderr}`);
+  assert.ok(stdout.includes("New claim"));
+  assert.equal(fs.readFileSync(DIST_DECODE_STATS_JS, "utf8"), beforeContent);
+  assert.equal(fs.statSync(DIST_DECODE_STATS_JS).mtimeMs, beforeMtimeMs);
+});
+
+test("dev-repl: fails cleanly without writing a stub when compiled decode-stats.js is missing", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mimir-repl-no-stub-"));
+  try {
+    fs.writeFileSync(path.join(tmpDir, "package.json"), JSON.stringify({ type: "module" }));
+    fs.cpSync(path.resolve(ROOT, "dist"), path.join(tmpDir, "dist"), { recursive: true });
+    fs.symlinkSync(path.resolve(ROOT, "node_modules"), path.join(tmpDir, "node_modules"), "junction");
+    fs.symlinkSync(path.resolve(ROOT, "tests"), path.join(tmpDir, "tests"), "junction");
+
+    const missingStatsPath = path.join(tmpDir, "dist/stellar/decode-stats.js");
+    fs.rmSync(missingStatsPath);
+    assert.equal(fs.existsSync(missingStatsPath), false);
+
+    const { exitCode, stderr } = await runReplWithArgs(
+      [path.join(tmpDir, "dist/dev/repl.js")],
+      ["help()"],
+    );
+
+    assert.notEqual(exitCode, 0, "partial dist build missing decode-stats.js must fail");
+    assert.match(stderr, /ERR_MODULE_NOT_FOUND/);
+    assert.match(stderr, /decode-stats\.js/);
+    assert.equal(
+      fs.existsSync(missingStatsPath),
+      false,
+      "dev REPL must not write a stub decode-stats.js into the build output",
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

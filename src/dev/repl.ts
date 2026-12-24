@@ -10,28 +10,13 @@
  *   node dist/dev/repl.js
  */
 
-import fs from "node:fs";
-import path from "node:path";
 import repl from "node:repl";
-import { fileURLToPath } from "node:url";
 
 import { isDirectExecution } from "../cli.js";
 
 import type { StellarConfig } from "../config.js";
 import type { DecodedEvent } from "../stellar/decode.js";
 import type { MockEventInput } from "../stellar/mock-rpc.js";
-
-// Ensure decode-stats.js exists in dist/ if running from compiled dist
-const currentDir = path.dirname(fileURLToPath(import.meta.url));
-const distDecodeStats = path.resolve(currentDir, "../stellar/decode-stats.js");
-if (!fs.existsSync(distDecodeStats)) {
-  try {
-    fs.mkdirSync(path.dirname(distDecodeStats), { recursive: true });
-    fs.writeFileSync(distDecodeStats, "export function recordDecodeOutcome() {}\n");
-  } catch {
-    // Ignore if dist/ is read-only or not present
-  }
-}
 
 import * as decode from "../stellar/decode.js";
 import * as format from "../notifications/format.js";
