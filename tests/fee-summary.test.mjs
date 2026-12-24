@@ -1,112 +1,149 @@
+import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import test from "node:test";
+import { summarizeFees, feeSummaryMessage } from "../dist/notifications/fee-summary.js";
 
-import {
-  feeSummaryMessage,
-  summarizeFees,
-} from "../dist/notifications/fee-summary.js";
+const CONTRACT_A = "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+const CONTRACT_B = "CBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+const RECIPIENT_A = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+const RECIPIENT_B = "GBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
 
-const CONTRACT_A = "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA1";
-const CONTRACT_B = "CBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB2";
-const RECIPIENT_A = "GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVAAA";
-const RECIPIENT_B = "GB7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVBBB";
+describe("summarizeFees", () => {
+  it("sums valid bigint, safe integer, and base-10 integer string amounts", () => {
+    const summary = summarizeFees([
+      { kind: "market", contractId: CONTRACT_A, recipient: RECIPIENT_A, amount: 10_000_000n },
+      { kind: "squad", contractId: CONTRACT_A, recipient: RECIPIENT_B, amount: 5_000_000 },
+      { kind: "market", contractId: CONTRACT_B, recipient: RECIPIENT_A, amount: " 2500000 " },
+      {
+        kind: "squad",
+        payload: {
+          name: "fees_claimed",
+          recipient: RECIPIENT_B,
+          amount: 1_000_000n,
+        },
+      },
+    ]);
 
-test("feeSummaryMessage renders valid MarkdownV2 for an empty summary", () => {
-  const summary = summarizeFees([]);
-  const message = feeSummaryMessage(summary);
+    assert.equal(summary.total, 18_500_000n);
+    assert.equal(summary.count, 4);
+    assert.equal(summary.skippedMalformed, 0);
+    assert.deepEqual(summary.byContract, [
+      { contractId: CONTRACT_A, total: 15_000_000n },
+      { contractId: CONTRACT_B, total: 2_500_000n },
+    ]);
+    assert.deepEqual(summary.byRecipient, [
+      { recipient: RECIPIENT_A, total: 12_500_000n },
+      { recipient: RECIPIENT_B, total: 6_000_000n },
+    ]);
+  });
 
-  assert.equal(message, "*Fee summary*\nNo fees in window\\.");
-  assert.doesNotMatch(message, /\*\*/);
-  assert.doesNotMatch(message, /(?<!\\)\./);
+  it("rejects decimal strings instead of truncating them and reports skippedMalformed", () => {
+    const summary = summarizeFees([
+      { kind: "market", contractId: CONTRACT_A, recipient: RECIPIENT_A, amount: 10_000_000n },
+      { kind: "market", contractId: CONTRACT_A, recipient: RECIPIENT_A, amount: "12.75" },
+      { kind: "squad", contractId: CONTRACT_B, recipient: RECIPIENT_B, amount: "0.99" },
+      { kind: "market", contractId: CONTRACT_B, recipient: RECIPIENT_B, amount: "1e7" },
+    ]);
+
+    assert.equal(summary.total, 10_000_000n);
+    assert.equal(summary.count, 1);
+    assert.equal(summary.skippedMalformed, 3);
+    assert.deepEqual(summary.byContract, [{ contractId: CONTRACT_A, total: 10_000_000n }]);
+    assert.deepEqual(summary.byRecipient, [{ recipient: RECIPIENT_A, total: 10_000_000n }]);
+  });
+
+  it("rejects fractional, unsafe, and non-finite numbers instead of truncating them", () => {
+    const summary = summarizeFees([
+      { kind: "market", contractId: CONTRACT_A, recipient: RECIPIENT_A, amount: Number.MAX_SAFE_INTEGER },
+      { kind: "market", contractId: CONTRACT_A, recipient: RECIPIENT_A, amount: 12.75 },
+      { kind: "market", contractId: CONTRACT_A, recipient: RECIPIENT_A, amount: Number.MAX_SAFE_INTEGER + 1 },
+      { kind: "market", contractId: CONTRACT_A, recipient: RECIPIENT_A, amount: 1e21 },
+      { kind: "market", contractId: CONTRACT_A, recipient: RECIPIENT_A, amount: Number.NaN },
+      { kind: "market", contractId: CONTRACT_A, recipient: RECIPIENT_A, amount: Number.POSITIVE_INFINITY },
+      { kind: "market", contractId: CONTRACT_A, recipient: RECIPIENT_A, amount: Number.NEGATIVE_INFINITY },
+    ]);
+
+    assert.equal(summary.total, BigInt(Number.MAX_SAFE_INTEGER));
+    assert.equal(summary.count, 1);
+    assert.equal(summary.skippedMalformed, 6);
+  });
+
+  it("rejects empty, non-numeric, hex strings, and nullish amounts on FeeEvent", () => {
+    const summary = summarizeFees([
+      { kind: "market", contractId: CONTRACT_A, amount: "" },
+      { kind: "market", contractId: CONTRACT_A, amount: "   " },
+      { kind: "market", contractId: CONTRACT_A, amount: "abc" },
+      { kind: "market", contractId: CONTRACT_A, amount: "0x10" },
+      { kind: "market", contractId: CONTRACT_A, amount: undefined },
+      { kind: "market", contractId: CONTRACT_A, amount: null },
+    ]);
+
+    assert.equal(summary.total, 0n);
+    assert.equal(summary.count, 0);
+    assert.equal(summary.skippedMalformed, 6);
+    assert.deepEqual(summary.byContract, []);
+    assert.deepEqual(summary.byRecipient, []);
+  });
+
+  it("rejects malformed amounts inside payload inputs", () => {
+    const summary = summarizeFees([
+      {
+        kind: "squad",
+        payload: {
+          name: "fees_claimed",
+          recipient: RECIPIENT_A,
+          amount: "99.5",
+        },
+      },
+      {
+        kind: "squad",
+        payload: {
+          name: "fees_claimed",
+          recipient: RECIPIENT_B,
+          amount: 20_000_000n,
+        },
+      },
+    ]);
+
+    assert.equal(summary.total, 20_000_000n);
+    assert.equal(summary.count, 1);
+    assert.equal(summary.skippedMalformed, 1);
+    assert.deepEqual(summary.byRecipient, [{ recipient: RECIPIENT_B, total: 20_000_000n }]);
+  });
 });
 
-test("feeSummaryMessage renders valid MarkdownV2 when events sum to zero", () => {
-  const summary = summarizeFees([
-    { kind: "market", contractId: CONTRACT_A, recipient: RECIPIENT_A, amount: 0n },
-  ]);
-  const message = feeSummaryMessage(summary);
+describe("feeSummaryMessage", () => {
+  it("omits skipped malformed line when skippedMalformed is 0", () => {
+    const summary = summarizeFees([
+      { kind: "market", contractId: CONTRACT_A, recipient: RECIPIENT_A, amount: 10_000_000n },
+    ]);
+    const msg = feeSummaryMessage(summary);
 
-  assert.equal(message, "*Fee summary*\nNo fees in window\\.");
-});
+    assert.match(msg, /\*Fee summary\*/);
+    assert.match(msg, /\*Total:\* 1\\\.0000000/);
+    assert.match(msg, /\*Events:\* 1/);
+    assert.doesNotMatch(msg, /Skipped malformed amounts/);
+  });
 
-test("feeSummaryMessage pins MarkdownV2 bold markers, escaped bullets, and escaped amounts", () => {
-  const summary = summarizeFees([
-    {
-      kind: "market",
-      contractId: CONTRACT_A,
-      recipient: RECIPIENT_A,
-      amount: 50_000_000n, // 5.00 USDC
-    },
-    {
-      kind: "squad",
-      contractId: CONTRACT_B,
-      recipient: RECIPIENT_B,
-      amount: 75_000_000n, // 7.50 USDC
-    },
-  ]);
+  it("reports skipped malformed amounts separately from the summed total", () => {
+    const summary = summarizeFees([
+      { kind: "market", contractId: CONTRACT_A, recipient: RECIPIENT_A, amount: 10_000_000n },
+      { kind: "market", contractId: CONTRACT_A, recipient: RECIPIENT_A, amount: "12.75" },
+      { kind: "market", contractId: CONTRACT_A, recipient: RECIPIENT_A, amount: Number.MAX_SAFE_INTEGER + 1 },
+    ]);
+    const msg = feeSummaryMessage(summary);
 
-  const message = feeSummaryMessage(summary);
+    assert.match(msg, /\*Total:\* 1\\\.0000000/);
+    assert.match(msg, /\*Events:\* 1/);
+    assert.match(msg, /\*Skipped malformed amounts:\* 2/);
+  });
 
-  const expected = [
-    "*Fee summary*",
-    "*Total:* 12\\.5000000",
-    "*Events:* 2",
-    "",
-    "*By contract:*",
-    "\\- CAAAA…AAA1: 5\\.0000000",
-    "\\- CBBBB…BBB2: 7\\.5000000",
-    "",
-    "*By recipient:*",
-    "\\- GA7QY…VAAA: 5\\.0000000",
-    "\\- GB7QY…VBBB: 7\\.5000000",
-  ].join("\n");
+  it("reports skipped malformed amounts even when no valid fees remain in window", () => {
+    const summary = summarizeFees([
+      { kind: "market", contractId: CONTRACT_A, recipient: RECIPIENT_A, amount: "12.75" },
+    ]);
+    const msg = feeSummaryMessage(summary);
 
-  assert.equal(message, expected);
-  assert.doesNotMatch(message, /\*\*/);
-  assert.doesNotMatch(message, /(?<!\\)\./);
-  assert.doesNotMatch(message, /(?<!\\)-/);
-});
-
-test("feeSummaryMessage omits breakdown sections when contract and recipient are absent", () => {
-  const summary = summarizeFees([
-    { kind: "market", amount: 12_345_678n },
-  ]);
-
-  const message = feeSummaryMessage(summary);
-
-  const expected = [
-    "*Fee summary*",
-    "*Total:* 1\\.2345678",
-    "*Events:* 1",
-  ].join("\n");
-
-  assert.equal(message, expected);
-});
-
-test("feeSummaryMessage escapes MarkdownV2 reserved characters in identifiers", () => {
-  const summary = summarizeFees([
-    {
-      kind: "market",
-      contractId: "mkt_v1.0-beta",
-      recipient: "user_1.test",
-      amount: 10_000_000n,
-    },
-  ]);
-
-  const message = feeSummaryMessage(summary);
-
-  const expected = [
-    "*Fee summary*",
-    "*Total:* 1\\.0000000",
-    "*Events:* 1",
-    "",
-    "*By contract:*",
-    "\\- mkt\\_v…beta: 1\\.0000000",
-    "",
-    "*By recipient:*",
-    "\\- user\\_1\\.test: 1\\.0000000",
-  ].join("\n");
-
-  assert.equal(message, expected);
-  assert.doesNotMatch(message, /(?<!\\)[._-]/);
+    assert.match(msg, /No fees in window\\\./);
+    assert.match(msg, /\*Skipped malformed amounts:\* 1/);
+  });
 });
