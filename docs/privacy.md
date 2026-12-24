@@ -61,10 +61,10 @@ The bot reads only public chain data. It does not hold signing keys or any crede
 
 #### Instance lock file (`INSTANCE_LOCK_FILE`, default `./data/poller.lock`)
 
-- **What it contains**: Filesystem lock to ensure only one bot process runs at a time. Contains a process ID and timestamp
-- **Retention**: Removed when the bot exits cleanly. May remain if the process crashes (manual cleanup required)
-- **Redaction**: Contains only process ID and timestamp; no secrets
-- **How to delete**: Stop the bot, delete the file, and restart. If the file is stale (process no longer running), the bot may refuse to start until it is removed
+- **What it contains**: Filesystem lock to ensure only one bot process runs at a time. Contains a process ID, hostname, and acquisition and renewal timestamps
+- **Retention**: Removed when the bot exits cleanly. May remain if the process crashes; the next start reclaims it (at once on the same host, or after the 2-minute lease expires on another host)
+- **Redaction**: Contains only process ID, hostname, and timestamps; no secrets
+- **How to delete**: Stop the bot, delete the file, and restart
 
 #### CSV output file (`CSV_OUTPUT_FILE`, default `./data/scanner_output.csv`)
 
@@ -140,7 +140,7 @@ The bot will resume from the `START_LOOKBACK_LEDGERS` lookback window (default 6
 - **Dead-letter file**: Bounded (max entries), oldest dropped when full
 - **Audit file**: Indefinite (append-only; manual cleanup required)
 - **Status file**: Overwritten each cycle (no growth)
-- **Instance lock file**: Removed on clean exit; stale lock may require manual removal
+- **Instance lock file**: Removed on clean exit; a stale lock is reclaimed by the next start
 - **Log buffer**: In-memory only, bounded size, lost on restart
 
 ## Redaction rules

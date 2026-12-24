@@ -3,18 +3,24 @@
  *
  * Two processes against the same `CURSOR_FILE` race on write-then-rename and
  * double-post the same events to Telegram. The lock sits next to the cursor by
- * default and records only pid / hostname / time — never tokens or keys.
+ * default and records only pid / hostname / times — never tokens or keys.
  *
- * Acquisition is exclusive-create (`O_EXCL` / `wx`). A lock whose pid is dead
- * (or whose file is corrupt) is treated as stale and removed so a supervisor
- * restart can reclaim ownership. A live foreign pid fails loud and fast.
+ * Acquisition is exclusive-create (`O_EXCL` / `wx`). A pid only means something
+ * on the host that recorded it, so staleness depends on where the lock is held:
  *
- * Stale-lock takeover uses an atomic `.stealing` marker file so that exactly
+ * - Same host: a dead pid is reclaimed at once so a supervisor restart is not
+ *   delayed; a live pid fails loud and fast.
+ * - Another host: the pid is ignored. The holder renews `renewedAt` while it
+ *   runs, and the lock is reclaimable only once that lease is older than
+ *   `staleMs`.
+ *
+ * A corrupt lock file is treated as stale. Stale-lock takeover uses an atomic `.stealing` marker file so that exactly
  * one contender proceeds to rewrite the metadata. This eliminates the
- * read-then-unlink race where a fresh lock could be deleted.
+ * read-then-unlink race where a fresh lock could be deleted. Lease renewal takes
+ * the same marker, so it can never overwrite a contender's takeover.
  */
 
-import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -23,11 +29,22 @@ import { redactText } from "./redact.js";
 /** RFC 1035 maximum hostname length; bounds lock owner hostnames in status/health. */
 export const MAX_LOCK_HOSTNAME_CHARS = 255;
 
+/** Default lease budget: how long another host's lock is honored after its last renewal. */
+export const DEFAULT_LOCK_STALE_MS = 2 * 60 * 1000;
+
+/** Renewals attempted per stale budget, so a few failed writes do not lose the lease. */
+const RENEWALS_PER_BUDGET = 4;
+
+/** Longest delay `setInterval` accepts before it overflows to 1 ms. */
+const MAX_TIMER_MS = 2_147_483_647;
+
 export interface LockPayload {
   version: 1;
   pid: number;
   hostname: string;
   acquiredAt: string;
+  /** Last lease renewal. Absent in locks written before leases existed. */
+  renewedAt?: string;
 }
 
 /**
@@ -113,8 +130,16 @@ export class InstanceLockError extends Error {
 }
 
 export interface AcquireLockOptions {
-  /** Absolute ceiling before a lock with a dead/missing pid is always cleared. */
+  /**
+   * How long after its last renewal a lock held on another host is still
+   * honored. Every process sharing a lock file must use the same value.
+   * Defaults to {@link DEFAULT_LOCK_STALE_MS}.
+   */
   staleMs?: number;
+  /** Lease renewal period. Defaults to a quarter of `staleMs`. */
+  renewMs?: number;
+  /** Called once if another instance is found to have taken the lock over. */
+  onLost?: (owner: LockPayload) => void;
   pid?: number;
   hostname?: string;
   now?: () => number;
@@ -152,10 +177,15 @@ async function readLockFile(lockFile: string): Promise<LockPayload | null> {
       pid: parsed.pid,
       hostname: parsed.hostname,
       acquiredAt: parsed.acquiredAt,
+      ...(typeof parsed.renewedAt === "string" ? { renewedAt: parsed.renewedAt } : {}),
     };
   } catch {
     return null;
   }
+}
+
+function serializeLock(payload: LockPayload): string {
+  return `${JSON.stringify(payload, null, 2)}\n`;
 }
 
 async function unlinkQuiet(filePath: string): Promise<void> {
@@ -167,8 +197,21 @@ async function unlinkQuiet(filePath: string): Promise<void> {
   }
 }
 
+/** True when both payloads describe the same acquisition, whatever its renewals. */
+function sameOwner(a: LockPayload, b: LockPayload): boolean {
+  return a.pid === b.pid && a.hostname === b.hostname && a.acquiredAt === b.acquiredAt;
+}
+
+/** Epoch ms of the last sign of life; `acquiredAt` stands in for pre-lease locks. */
+function leaseTimeMs(lock: LockPayload): number {
+  const renewedMs = Date.parse(lock.renewedAt ?? "");
+  return Number.isFinite(renewedMs) ? renewedMs : Date.parse(lock.acquiredAt);
+}
+
 /**
  * Acquire an exclusive lock at `lockFile`.
+ *
+ * The lease is renewed in the background until `release()` is called.
  *
  * @throws {InstanceLockError} when another live instance holds the lock.
  */
@@ -179,23 +222,23 @@ export async function acquireInstanceLock(
   const pid = opts.pid ?? process.pid;
   const hostname = opts.hostname ?? os.hostname();
   const now = opts.now ?? Date.now;
-  const staleMs = opts.staleMs ?? 24 * 60 * 60 * 1000;
+  const staleMs = opts.staleMs ?? DEFAULT_LOCK_STALE_MS;
+  const renewMs = Math.min(
+    MAX_TIMER_MS,
+    Math.max(1, Math.floor(opts.renewMs ?? staleMs / RENEWALS_PER_BUDGET)),
+  );
   const isProcessAliveFn = opts.isProcessAlive ?? isProcessAlive;
 
   await mkdir(path.dirname(lockFile), { recursive: true });
 
-  const payload: LockPayload = {
-    version: 1,
-    pid,
-    hostname,
-    acquiredAt: new Date(now()).toISOString(),
-  };
+  const acquiredAt = new Date(now()).toISOString();
+  const payload: LockPayload = { version: 1, pid, hostname, acquiredAt, renewedAt: acquiredAt };
 
   const stealingPath = lockFile + STEALING_SUFFIX;
 
   async function tryCreate(): Promise<boolean> {
     try {
-      await writeFile(lockFile, `${JSON.stringify(payload, null, 2)}\n`, { encoding: "utf8", flag: "wx" });
+      await writeFile(lockFile, serializeLock(payload), { encoding: "utf8", flag: "wx" });
       return true;
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
@@ -204,111 +247,176 @@ export async function acquireInstanceLock(
     }
   }
 
-  async function tryStealStaleLock(existing: LockPayload | null): Promise<boolean> {
-    // Try to become the designated stealer by creating the marker exclusively.
-    try {
-      await writeFile(stealingPath, `${pid}\n`, { encoding: "utf8", flag: "wx" });
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code === "EEXIST") {
-        // Another stealer exists. Check if it's abandoned.
-        try {
-          const markerRaw = await readFile(stealingPath, "utf8");
-          const markerPid = Number.parseInt(markerRaw.trim(), 10);
-          if (Number.isInteger(markerPid) && markerPid > 0 && !isProcessAliveFn(markerPid)) {
-            // Abandoned stealing attempt — remove marker and retry.
-            await unlinkQuiet(stealingPath);
-            return tryStealStaleLock(existing);
-          }
-        } catch {
-          // Marker unreadable — treat as abandoned.
-          await unlinkQuiet(stealingPath);
-          return tryStealStaleLock(existing);
-        }
-        return false;
-      }
-      throw err;
+  /** True when the process that created the marker can no longer be using it. */
+  async function isMarkerAbandoned(): Promise<boolean> {
+    const [pidLine = "", markerHost] = (await readFile(stealingPath, "utf8")).split("\n");
+    const markerPid = Number.parseInt(pidLine.trim(), 10);
+    const validPid = Number.isInteger(markerPid) && markerPid > 0;
+    // Markers from older versions carry no hostname and are judged by pid alone.
+    if (validPid && (!markerHost || markerHost === hostname)) {
+      // Our own pid is a leftover: containers reuse the same pid on restart.
+      return markerPid === pid || !isProcessAliveFn(markerPid);
     }
+    // Another host's pid (or a torn write) says nothing here; only age does.
+    return now() - (await stat(stealingPath)).mtimeMs > staleMs;
+  }
+
+  /** Take the exclusive right to rewrite an existing lock file. */
+  async function takeMarker(): Promise<boolean> {
+    for (;;) {
+      try {
+        await writeFile(stealingPath, `${pid}\n${hostname}\n`, { encoding: "utf8", flag: "wx" });
+        return true;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      }
+      try {
+        if (!(await isMarkerAbandoned())) return false;
+      } catch (err) {
+        // Released between our create and read: simply try again.
+        if ((err as NodeJS.ErrnoException).code === "ENOENT") continue;
+        throw err;
+      }
+      await unlinkQuiet(stealingPath);
+    }
+  }
+
+  async function tryStealStaleLock(existing: LockPayload | null): Promise<boolean> {
+    if (!(await takeMarker())) return false;
 
     // We hold the stealing marker. Re-check that the lock is still the stale
-    // one we judged; another contender may have replaced it meanwhile.
+    // one we judged; its owner may have renewed it, or another contender may
+    // have replaced it meanwhile.
     try {
       const current = await readLockFile(lockFile);
       const unchanged =
         current === null
           ? existing === null
           : existing !== null &&
-            current.pid === existing.pid &&
-            current.acquiredAt === existing.acquiredAt;
+            sameOwner(current, existing) &&
+            current.renewedAt === existing.renewedAt;
       if (!unchanged) return false;
-      await writeFile(lockFile, `${JSON.stringify(payload, null, 2)}\n`, { encoding: "utf8", flag: "w" });
+      await writeFile(lockFile, serializeLock(payload), { encoding: "utf8", flag: "w" });
       return true;
     } finally {
       await unlinkQuiet(stealingPath);
     }
   }
 
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    if (await tryCreate()) {
-      let released = false;
-      return {
-        path: lockFile,
-        payload,
-        async release() {
-          if (released) return;
-          released = true;
-          try {
-            const existing = await readLockFile(lockFile);
-            if (existing && existing.pid === pid) {
-              await unlinkQuiet(lockFile);
-            }
-          } catch (err) {
-            console.warn(`[lock] release failed: ${errorMessage(err)}`);
-          }
-        },
-      };
+  /** Extend the lease. Returns the new owner when the lock is no longer ours. */
+  async function renewLease(): Promise<LockPayload | null> {
+    // A busy marker means a contender is mid-check; the next tick retries.
+    if (!(await takeMarker())) return null;
+    try {
+      const current = await readLockFile(lockFile);
+      if (current && !sameOwner(current, payload)) return current;
+      const renewed: LockPayload = { ...payload, renewedAt: new Date(now()).toISOString() };
+      if (!current) {
+        // Deleted under us: restore it, unless a contender is creating its own.
+        await writeFile(lockFile, serializeLock(renewed), { encoding: "utf8", flag: "wx" });
+      } else {
+        // Replace atomically: a torn or failed write would look like a corrupt,
+        // and therefore reclaimable, lock.
+        const tmpFile = `${lockFile}.tmp`;
+        try {
+          await writeFile(tmpFile, serializeLock(renewed), "utf8");
+          await rename(tmpFile, lockFile);
+        } catch (err) {
+          await unlinkQuiet(tmpFile);
+          throw err;
+        }
+      }
+      payload.renewedAt = renewed.renewedAt;
+      return null;
+    } finally {
+      await unlinkQuiet(stealingPath);
     }
+  }
+
+  /** Start renewing the lock we just took and wrap it in a handle. */
+  function hold(): InstanceLockHandle {
+    let released = false;
+    let renewal: Promise<void> | null = null;
+
+    async function renewTick(): Promise<void> {
+      try {
+        const owner = await renewLease();
+        if (!owner || released) return;
+        clearInterval(timer);
+        console.error(
+          `[lock] lost instance lock at ${lockFile} to pid ${owner.pid} on ${owner.hostname}`,
+        );
+        opts.onLost?.(owner);
+      } catch (err) {
+        console.warn(`[lock] lease renewal failed: ${errorMessage(err)}`);
+      }
+    }
+
+    const timer = setInterval(() => {
+      renewal ??= renewTick().finally(() => {
+        renewal = null;
+      });
+    }, renewMs);
+    // The lease must never be what keeps the process alive.
+    timer.unref();
+
+    return {
+      path: lockFile,
+      payload,
+      async release() {
+        if (released) return;
+        released = true;
+        clearInterval(timer);
+        try {
+          // A renewal finishing later would recreate the file we remove here.
+          await renewal;
+          const existing = await readLockFile(lockFile);
+          if (existing && sameOwner(existing, payload)) {
+            await unlinkQuiet(lockFile);
+          }
+        } catch (err) {
+          console.warn(`[lock] release failed: ${errorMessage(err)}`);
+        }
+      },
+    };
+  }
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (await tryCreate()) return hold();
 
     const existing = await readLockFile(lockFile);
-    if (existing && isProcessAliveFn(existing.pid) && existing.pid !== pid) {
-      throw new InstanceLockError(
+    let reason = "lock file missing or unreadable/corrupt";
+    if (existing) {
+      const holder =
         `Another bot instance is already running (pid ${existing.pid} on ${existing.hostname}, ` +
-          `lock ${lockFile}, acquired ${existing.acquiredAt}). ` +
-          `Stop that process before starting another — only one instance may own the cursor.`,
-      );
+        `lock ${lockFile}, acquired ${existing.acquiredAt}`;
+      if (existing.hostname !== hostname) {
+        const leaseAgeMs = now() - leaseTimeMs(existing);
+        // An unparseable timestamp (NaN) can never expire, so treat it as corrupt.
+        if (leaseAgeMs <= staleMs) {
+          throw new InstanceLockError(
+            `${holder}, lease renewed ${existing.renewedAt ?? "never"}). ` +
+              `Stop that process before starting another — only one instance may own the cursor. ` +
+              `If that host is gone, the lock can be reclaimed ${staleMs}ms after its last renewal.`,
+          );
+        }
+        reason = `lease of pid ${existing.pid} on ${existing.hostname} exceeded the ${staleMs}ms stale budget`;
+      } else if (existing.pid === pid) {
+        reason = `same pid ${existing.pid} left a leftover lock`;
+      } else if (isProcessAliveFn(existing.pid)) {
+        throw new InstanceLockError(
+          `${holder}). ` +
+            `Stop that process before starting another — only one instance may own the cursor.`,
+        );
+      } else {
+        reason = `pid ${existing.pid} is not running`;
+      }
     }
-
-    const acquiredAtMs = existing?.acquiredAt ? Date.parse(existing.acquiredAt) : Number.NaN;
-    const age = Number.isFinite(acquiredAtMs) ? now() - acquiredAtMs : Number.POSITIVE_INFINITY;
-    const reason = existing
-      ? existing.pid === pid
-        ? `same pid ${existing.pid} left a leftover lock`
-        : `pid ${existing.pid} is not running` +
-          (age > staleMs ? " and lock exceeded stale budget" : "")
-      : "lock file missing or unreadable/corrupt";
 
     console.warn(`[lock] removing stale lock at ${lockFile}: ${reason}`);
 
     // Attempt atomic takeover via stealing marker.
-    if (await tryStealStaleLock(existing)) {
-      let released = false;
-      return {
-        path: lockFile,
-        payload,
-        async release() {
-          if (released) return;
-          released = true;
-          try {
-            const existing = await readLockFile(lockFile);
-            if (existing && existing.pid === pid) {
-              await unlinkQuiet(lockFile);
-            }
-          } catch (err) {
-            console.warn(`[lock] release failed: ${errorMessage(err)}`);
-          }
-        },
-      };
-    }
+    if (await tryStealStaleLock(existing)) return hold();
 
     // Another stealer won; loop to re-read and verify.
     await new Promise((r) => setTimeout(r, 10));
